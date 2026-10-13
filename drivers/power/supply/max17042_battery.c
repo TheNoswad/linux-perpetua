@@ -38,6 +38,7 @@
 
 /* Interrupt mask bits */
 #define CFG_ALRT_BIT_ENBL	(1 << 2)
+#define CFG_TEX_BIT		BIT(8)
 #define CFG2_DSOCI_BIT_ENBL	(1 << 7)
 
 #define VFSOC0_LOCK		0x0000
@@ -1502,6 +1503,18 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 	}
 	dev_dbg(dev, "task period: %#.4x (%d)\n", chip->task_period,
 		chip->task_period);
+
+	/*
+	 * Config.TEx makes the gauge wait for the host to write Temp. This
+	 * driver never does, so the reported temperature would stay frozen at
+	 * whatever was last written (22.0 C on Pixel 6, where firmware leaves
+	 * TEx set). Let the gauge convert its thermistor input instead.
+	 */
+	regmap_read(chip->regmap, MAX17042_CONFIG, &val);
+	if (val & CFG_TEX_BIT) {
+		dev_info(dev, "clearing Config.TEx, measuring temperature\n");
+		regmap_update_bits(chip->regmap, MAX17042_CONFIG, CFG_TEX_BIT, 0);
+	}
 
 	chip->battery = devm_power_supply_register(dev, max17042_desc,
 						   &psy_cfg);
