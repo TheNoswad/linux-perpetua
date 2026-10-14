@@ -12,6 +12,7 @@
 #include <dt-bindings/regulator/samsung,s2mpg10-regulator.h>
 #include <dt-bindings/sound/google,gs101-aoc.h>
 #include "gs101-pixel-common.dtsi"
+#include "gs101-oriole-battery.dtsi"
 
 / {
 	model = "Oriole";

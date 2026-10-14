@@ -643,6 +643,39 @@
 	eeprom: eeprom@50 {
 		compatible = "atmel,24c08";
 		reg = <0x50>;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			battery_serial: serial-number@0 {
+				reg = <0x0 0x17>;
+			};
+
+			battery_part: part-number@3 {
+				reg = <0x3 0xa>;
+			};
+
+			battery_date: manufacture-date@f {
+				reg = <0xf 0x3>;
+			};
+
+			/* cell vendor of the battery pack */
+			battery_id: battery-id@17 {
+				reg = <0x17 0x1>;
+			};
+
+			/* fuel gauge state saved by Android */
+			battery_model_state: model-state@42 {
+				reg = <0x42 0x17>;
+			};
+
+			/* cycle count saved by Android */
+			battery_cycle_count: cycle-count@5a {
+				reg = <0x5a 0x2>;
+			};
+		};
 	};
 };
 
@@ -734,7 +767,7 @@
 		};
 	};
 
-	fuel-gauge@36 {
+	fuel_gauge: fuel-gauge@36 {
 		compatible = "maxim,max77759-fg";
 		reg = <0x36>;
 
@@ -744,6 +777,12 @@
 
 		shunt-resistor-micro-ohms = <5000>;
 		power-supplies = <&max77759_pmic>;
+		nvmem-cells = <&battery_id>, <&battery_model_state>,
+			      <&battery_cycle_count>, <&battery_serial>,
+			      <&battery_part>, <&battery_date>;
+		nvmem-cell-names = "battery-id", "model-state", "cycle-count",
+				   "serial-number", "part-number",
+				   "manufacture-date";
 	};
 
 	max77759_pmic: pmic@66 {
