@@ -60,6 +60,20 @@
 		};
 	};
 
+	/*
+	 * The Goodix G6 under the display. Trusty drives it through USI2's
+	 * SPI controller; Linux keeps that controller's clocks and the
+	 * sensor's supply on while the sensor is in use.
+	 */
+	fingerprint {
+		compatible = "goodix,g6";
+		reset-gpios = <&gpp4 3 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&gpa9 2 GPIO_ACTIVE_HIGH>;
+		clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PERIC0_TOP0_PCLK_1>,
+			 <&cmu_peric0 CLK_GOUT_PERIC0_PERIC0_TOP0_IPCLK_1>;
+		vdd-supply = <&s2mpg10_ldo27m>;
+	};
+
 	/* 8 GiB; the bootloader passes what is usable. */
 	memory@80000000 {
 		device_type = "memory";
