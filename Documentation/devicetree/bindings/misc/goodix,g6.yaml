@@ -30,7 +30,7 @@ properties:
 
   clocks:
     minItems: 1
-    maxItems: 2
+    maxItems: 3
     description:
       Clocks of the SPI controller the secure world drives the sensor
       through.
@@ -59,7 +59,8 @@ examples:
         compatible = "goodix,g6";
         reset-gpios = <&gpp4 3 GPIO_ACTIVE_LOW>;
         interrupt-gpios = <&gpa9 2 GPIO_ACTIVE_HIGH>;
-        clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PERIC0_TOP0_PCLK_1>,
-                 <&cmu_peric0 CLK_GOUT_PERIC0_PERIC0_TOP0_IPCLK_1>;
+        clocks = <&cmu_peric1 CLK_GOUT_PERIC1_PERIC1_TOP0_PCLK_1>,
+                 <&cmu_peric1 CLK_GOUT_PERIC1_PERIC1_TOP0_IPCLK_1>,
+                 <&cmu_peric1 CLK_GOUT_PERIC1_CLK_PERIC1_USI0_USI_CLK>;
         vdd-supply = <&s2mpg10_ldo27m>;
     };
