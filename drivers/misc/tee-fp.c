@@ -13,6 +13,7 @@
  */
 #include <linux/atomic.h>
 #include <linux/clk.h>
+#include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/tee_fp.h>
@@ -44,6 +45,7 @@ struct tee_fp {
 	u32 seen, reset_sequence;
 	int irq;
 	bool opened, powered, removed;
+	bool clk_gated; /* TEST ONLY: debugfs gated the clocks while powered. */
 };
 
 static void tee_fp_free(struct kref *ref)
@@ -94,7 +96,9 @@ static int tee_fp_power_off(struct tee_fp *fp)
 		enable_irq(fp->irq);
 		return ret;
 	}
-	clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+	if (!fp->clk_gated)
+		clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+	fp->clk_gated = false;
 	fp->powered = false;
 	return 0;
 }
@@ -240,6 +244,54 @@ static const struct file_operations tee_fp_fops = {
 	.poll = tee_fp_poll,
 };
 
+/*
+ * TEST ONLY, not for merging: write 0 to gate the SPI controller's clocks
+ * while the sensor stays powered, 1 to run them again, to measure what the
+ * clocks cost on their own.
+ */
+static ssize_t tee_fp_clk_write(struct file *file, const char __user *buf,
+				size_t len, loff_t *ppos)
+{
+	struct tee_fp *fp = file->private_data;
+	bool on;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, len, &on);
+	if (ret)
+		return ret;
+	mutex_lock(&fp->lock);
+	if (!fp->powered) {
+		ret = -EAGAIN;
+	} else if (on && fp->clk_gated) {
+		ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
+		if (!ret)
+			fp->clk_gated = false;
+	} else if (!on && !fp->clk_gated) {
+		clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+		fp->clk_gated = true;
+	}
+	mutex_unlock(&fp->lock);
+	return ret ?: len;
+}
+
+static ssize_t tee_fp_clk_read(struct file *file, char __user *buf,
+			       size_t len, loff_t *ppos)
+{
+	struct tee_fp *fp = file->private_data;
+	char s[4];
+
+	mutex_lock(&fp->lock);
+	snprintf(s, sizeof(s), "%d\n", fp->powered && !fp->clk_gated);
+	mutex_unlock(&fp->lock);
+	return simple_read_from_buffer(buf, len, ppos, s, 2);
+}
+
+static const struct file_operations tee_fp_clk_fops = {
+	.open = simple_open,
+	.read = tee_fp_clk_read,
+	.write = tee_fp_clk_write,
+};
+
 static int tee_fp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -298,6 +350,7 @@ static int tee_fp_probe(struct platform_device *pdev)
 		goto fail;
 	}
 	platform_set_drvdata(pdev, fp);
+	debugfs_create_file("tee_fp_spi_clk", 0600, NULL, fp, &tee_fp_clk_fops);
 	return 0;
  fail:
 	kref_put(&fp->ref, tee_fp_free);
