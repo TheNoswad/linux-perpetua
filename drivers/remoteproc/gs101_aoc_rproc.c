@@ -28,6 +28,8 @@
 #include <linux/remoteproc.h>
 #include <linux/slab.h>
 #include <linux/sys_soc.h>
+#include <linux/regmap.h>
+#include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/unaligned.h>
 
 /* The power request register, and where the subsystem acknowledges it */
@@ -173,6 +175,7 @@ struct gs101_aoc {
 	struct device *dev;
 	struct rproc *rproc;
 	void __iomem *req;
+	void __iomem *blk;
 	struct gs101_gsa *gsa;
 	phys_addr_t carveout_pa;
 	size_t carveout_size;
@@ -511,6 +514,39 @@ static int gs101_aoc_stop(struct rproc *rproc)
 		dev_err(aoc->dev, "the GSA did not stop the AoC: %d\n", ret);
 
 	gs101_aoc_unload(aoc);
+
+	/* TEST ONLY: the vendor's watchdog reset, instrumented. */
+	{
+		void __iomem *pcu = aoc->blk + 0xb00000;
+		struct regmap *pmu = exynos_get_pmu_regmap();
+		u32 co = ~0, ci = ~0;
+		int i;
+
+		if (!IS_ERR(pmu)) {
+			regmap_read(pmu, 0x3ac0, &co);
+			regmap_read(pmu, 0x3ac4, &ci);
+		}
+		dev_info(aoc->dev, "TEST reset: before ctrl %#x val %#x ack %#x pmu %#x %#x\n",
+			 readl(pcu + 0x3000), readl(pcu + 0x3008),
+			 readl(aoc->req + AOC_REQ_ACK), co, ci);
+		writel(0xa55aa55a, pcu + 0x3004);
+		dev_info(aoc->dev, "TEST reset: unlocked ctrl %#x\n",
+			 readl(pcu + 0x3000));
+		writel(4100 * 100, pcu + 0x3008);
+		writel(0x3f, pcu + 0x3000);
+		for (i = 1; i <= 40; i++) {
+			msleep(50);
+			if (!IS_ERR(pmu)) {
+				regmap_read(pmu, 0x3ac0, &co);
+				regmap_read(pmu, 0x3ac4, &ci);
+			}
+			dev_info(aoc->dev, "TEST reset: %4d ms ack %#x pmu %#x %#x\n",
+				 i * 50, readl(aoc->req + AOC_REQ_ACK), co, ci);
+		}
+		dev_info(aoc->dev, "TEST reset: after ctrl %#x val %#x\n",
+			 readl(pcu + 0x3000), readl(pcu + 0x3008));
+	}
+
 	gs101_aoc_unmap(aoc, aoc->num_regions);
 	return ret;
 }
@@ -619,6 +655,9 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 	aoc->req = devm_platform_ioremap_resource_byname(pdev, "req");
 	if (IS_ERR(aoc->req))
 		return PTR_ERR(aoc->req);
+	aoc->blk = devm_platform_ioremap_resource_byname(pdev, "aoc");
+	if (IS_ERR(aoc->blk))
+		return PTR_ERR(aoc->blk);
 
 	np = of_parse_phandle(dev->of_node, "memory-region", 0);
 	if (!np)
