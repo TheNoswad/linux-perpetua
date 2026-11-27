@@ -540,6 +540,26 @@ static int gs101_aoc_start(struct rproc *rproc)
 		 atomic_read(&aoc->doorbells));
 	atomic_set(&aoc->wdt_armed, 1);
 	enable_irq(aoc->wdt_irq);
+
+	/* TEST ONLY: dump the service table. */
+	{
+		void *ipc = aoc->carveout + aoc->ipc_offset;
+		u32 i;
+
+		dev_info(aoc->dev, "TEST services: n %u size %u offset %#x hw %.48s\n",
+			 cb->services, cb->service_size, cb->services_offset,
+			 cb->hw_version_name);
+		for (i = 0; i < cb->services && i < 128; i++) {
+			const u8 *s = ipc + cb->services_offset +
+				      i * cb->service_size;
+			const u32 *w = (const u32 *)(s + 32);
+
+			dev_info(aoc->dev,
+				 "TEST svc %2u %-32.32s flags %#010x type %u irq %2u tx off %#x size %#x slots %u rx off %#x size %#x slots %u\n",
+				 i, s, w[0], (w[0] >> 16) & 7, (w[0] >> 19) & 0x1f,
+				 w[1], w[2], w[3], w[8], w[9], w[10]);
+		}
+	}
 	return 0;
 
 err_stop:
