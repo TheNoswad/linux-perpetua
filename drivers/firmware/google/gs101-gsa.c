@@ -307,6 +307,13 @@ static int gs101_gsa_probe(struct platform_device *pdev)
 				     "Failed to get the mailbox\n");
 
 	platform_set_drvdata(pdev, gsa);
+
+	{
+		u32 state = ~0;
+		int rc = gs101_gsa_aoc_cmd(gsa, GS101_GSA_AOC_GET_STATE, &state);
+
+		dev_info(dev, "TEST: AoC state %#x (rc %d)\n", state, rc);
+	}
 	return 0;
 }
 
