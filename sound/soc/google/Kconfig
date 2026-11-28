@@ -14,4 +14,11 @@ config SND_SOC_GS101_AOC
 	  gs101 SoC, as in the Pixel 6: its playback entry points and the
 	  routing to its speaker interface.
 
+config SND_SOC_GS101
+	tristate "Google gs101 sound card"
+	depends on SND_SOC_GS101_AOC
+	help
+	  The sound card of phones on Google's gs101 SoC, such as the
+	  Pixel 6, whose audio goes through the Always-on Compute.
+
 endmenu
