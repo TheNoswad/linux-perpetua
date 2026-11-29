@@ -18,9 +18,18 @@ description:
   The controller just raises the interrupt to the firmware after the
   ACPM interface has written the message to SRAM.
 
+  The instance in front of gs101's Always-on Compute (AoC) subsystem serves
+  as 16 doorbells in each direction. Each channel is the doorbell of its
+  number, and the AoC's doorbells interrupt the application processor.
+
+  The instance to gs101's Google Security Anchor (GSA) carries a request and
+  its reply in the shared registers. The GSA side clocks it.
+
 properties:
   compatible:
     enum:
+      - google,gs101-aoc-mbox
+      - google,gs101-gsa-mbox
       - google,gs101-mbox
       - samsung,exynos850-mbox
 
@@ -39,15 +48,39 @@ properties:
     maxItems: 1
 
   '#mbox-cells':
-    const: 0
+    enum: [0, 1]
 
 required:
   - compatible
   - reg
-  - clocks
-  - clock-names
   - interrupts
   - '#mbox-cells'
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: google,gs101-aoc-mbox
+    then:
+      properties:
+        '#mbox-cells':
+          description: The doorbell number.
+          const: 1
+    else:
+      properties:
+        '#mbox-cells':
+          const: 0
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: google,gs101-gsa-mbox
+    then:
+      required:
+        - clocks
+        - clock-names
 
 additionalProperties: false
 
@@ -66,6 +99,39 @@ examples:
             clocks = <&cmu_apm CLK_GOUT_APM_MAILBOX_APM_AP_PCLK>;
             clock-names = "pclk";
             interrupts = <GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH 0>;
+            #mbox-cells = <0>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/clock/google,gs101.h>
+
+    soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        aoc_mailbox: mailbox@176a0000 {
+            compatible = "google,gs101-aoc-mbox";
+            reg = <0x176a0000 0x1000>;
+            clocks = <&cmu_apm CLK_GOUT_APM_MAILBOX_AP_AOC_PCLK>;
+            clock-names = "pclk";
+            interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH 0>;
+            #mbox-cells = <1>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        gsa_mailbox: mailbox@17c90000 {
+            compatible = "google,gs101-gsa-mbox";
+            reg = <0x17c90000 0x1000>;
+            interrupts = <GIC_SPI 447 IRQ_TYPE_LEVEL_HIGH 0>;
             #mbox-cells = <0>;
         };
     };
