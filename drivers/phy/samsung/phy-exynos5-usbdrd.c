@@ -1716,7 +1716,6 @@ static int exynos5_usbdrd_gs101_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 	void __iomem *regs_pma = phy_drd->reg_pma;
 	void __iomem *regs_phy = phy_drd->reg_phy;
 	u32 reg;
-	int ret;
 
 	exynos5_usbdrd_usbdp_g2_v4_ctrl_pma_ready(phy_drd);
 
@@ -1738,13 +1737,13 @@ static int exynos5_usbdrd_gs101_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 		 SECPMACTL_PMA_INIT_SW_RST);
 	writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
 
-	ret = exynos5_usbdrd_usbdp_g2_v4_pma_check_pll_lock(phy_drd);
-	if (ret)
-		return ret;
-
-	ret = exynos5_usbdrd_usbdp_g2_v4_pma_check_cdr_lock(phy_drd);
-	if (ret)
-		return ret;
+	/*
+	 * TEST: as before 7.3.7, a PIPE3 lock failure is only logged. Without
+	 * SuperSpeed lanes (a USB 2 cable) the CDR never locks, and failing
+	 * here takes the high-speed link down with it.
+	 */
+	if (!exynos5_usbdrd_usbdp_g2_v4_pma_check_pll_lock(phy_drd))
+		exynos5_usbdrd_usbdp_g2_v4_pma_check_cdr_lock(phy_drd);
 
 	phy_drd->pipe3_ready = true;
 	phy_drd->pipe3_orientation = phy_drd->orientation;
