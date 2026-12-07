@@ -1352,7 +1352,7 @@ static int aoc_voice_put(struct snd_kcontrol *kcontrol,
 	 * Either way once the switch stays: a sound server turns it off and
 	 * straight on again when it moves a call between outputs.
 	 */
-	mod_delayed_work(system_wq, &aoc->voice_work, AOC_VOICE_DEBOUNCE);
+	mod_delayed_work(system_percpu_wq, &aoc->voice_work, AOC_VOICE_DEBOUNCE);
 	return 1;
 }
 
@@ -1893,4 +1893,6 @@ static struct rpmsg_driver gs101_aoc_audio_driver = {
 module_rpmsg_driver(gs101_aoc_audio_driver);
 
 MODULE_DESCRIPTION("gs101 Always-on Compute (AoC) audio");
+MODULE_FIRMWARE("google/gs101-aoc/HANDSET.dat");
+MODULE_FIRMWARE("google/gs101-aoc/HANDSFREE.dat");
 MODULE_LICENSE("GPL");
