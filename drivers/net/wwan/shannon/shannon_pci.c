@@ -81,11 +81,11 @@ static void shannon_ring_db(struct shannon_pci *sp, u32 val)
 /*
  * Ring the CP: the word in ap2cp_msg, then the doorbell. While the link is
  * off, the word waits in memory and the doorbell until the link is back,
- * which the waker brings it.
+ * which the waker brings it. The waker is called under msg_lock, so that
+ * once shannon_pci_set_waker() has cleared it, it is not called again.
  */
 void shannon_send_msg(struct shannon_pci *sp, u32 msg)
 {
-	void (*wake)(void *ctx) = NULL;
 	unsigned long flags;
 
 	spin_lock_irqsave(&sp->msg_lock, flags);
@@ -97,7 +97,8 @@ void shannon_send_msg(struct shannon_pci *sp, u32 msg)
 			msg |= old;
 		writel(msg, sp->shm + SHM_AP2CP_MSG);
 		sp->db_held = true;
-		wake = sp->wake;
+		if (sp->wake)
+			sp->wake(sp->wake_ctx);
 	} else {
 		writel(msg, sp->shm + SHM_AP2CP_MSG);
 		/* the word in memory before the doorbell that announces it */
@@ -105,15 +106,12 @@ void shannon_send_msg(struct shannon_pci *sp, u32 msg)
 		shannon_ring_db(sp, 0);
 	}
 	spin_unlock_irqrestore(&sp->msg_lock, flags);
-
-	if (wake)
-		wake(sp->wake_ctx);
 }
 
 /*
  * The control driver powers the link off while the CP leaves it idle, and
  * on again when the CP asks, or when the AP has something to send: WAKE
- * is called then, in atomic context. A link that does not come back stays
+ * is called then, in atomic context, with a spinlock held. A link that does not come back stays
  * off here: nothing reaches BAR 0 any more.
  */
 void shannon_pci_set_waker(struct pci_dev *pdev, void (*wake)(void *ctx),
@@ -623,8 +621,14 @@ static const struct pci_device_id shannon_pci_ids[] = {
 };
 MODULE_DEVICE_TABLE(pci, shannon_pci_ids);
 
+/*
+ * The control driver holds the modem's pci_dev and calls into this side
+ * while the modem is on: only it takes the modem off the bus, so this
+ * driver is not unbound from sysfs.
+ */
 struct pci_driver shannon_pci_driver = {
 	.name = "shannon",
 	.id_table = shannon_pci_ids,
 	.probe = shannon_pci_probe,
+	.driver.suppress_bind_attrs = true,
 };

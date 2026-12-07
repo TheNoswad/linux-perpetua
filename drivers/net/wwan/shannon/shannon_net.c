@@ -746,8 +746,11 @@ void shannon_net_phone_start(struct shannon_pci *sp)
 	sp->pp_ul_full = false;
 	spin_unlock_bh(&sp->pp_ul_lock);
 
-	napi_enable(&sp->pp_napi);
-	sp->pp_napi_on = true;
+	/* a second PHONE_START without INIT_START or a crash before it */
+	if (!sp->pp_napi_on) {
+		napi_enable(&sp->pp_napi);
+		sp->pp_napi_on = true;
+	}
 	local_bh_disable();
 	napi_schedule(&sp->pp_napi);
 	local_bh_enable();

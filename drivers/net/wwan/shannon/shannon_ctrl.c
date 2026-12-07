@@ -345,6 +345,8 @@ static void shannon_link_pm_stop(struct shannon_ctrl *sc)
 	if (!sc->modem)
 		return;
 	disable_irq(sc->wake_irq);
+	/* from here on the PCI side queues no wake_work */
+	shannon_pci_set_waker(sc->modem, NULL, NULL);
 	cancel_delayed_work_sync(&sc->idle_work);
 	cancel_work_sync(&sc->wake_work);
 	scoped_guard(mutex, &sc->link_lock) {
@@ -359,10 +361,8 @@ static void shannon_link_pm_stop(struct shannon_ctrl *sc)
 		modem = sc->modem;
 		sc->modem = NULL;
 	}
-	/* idle_work and wake_work may have been queued again meanwhile */
+	/* the power on above may have queued idle_work again */
 	cancel_delayed_work_sync(&sc->idle_work);
-	cancel_work_sync(&sc->wake_work);
-	shannon_pci_set_waker(modem, NULL, NULL);
 	pci_dev_put(modem);
 }
 

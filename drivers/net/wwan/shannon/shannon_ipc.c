@@ -52,6 +52,8 @@
 #define SHANNON_TX_RETRY_MS	2
 /* frames kept for a port that has not been opened yet */
 #define SHANNON_RX_BACKLOG	64
+/* the frames of one message, at most (stock's largest are a few) */
+#define SHANNON_RX_MULTI_MAX	64
 
 struct shannon_port {
 	struct shannon_pci *sp;
@@ -117,13 +119,19 @@ static u32 frame_room(u32 len)
 	return ALIGN(SIT_HDR_LEN + len, 8);
 }
 
+/* The free room between IN and OUT, both already checked against the size */
+static u32 ring_room(struct shannon_ring *r, u32 in, u32 out)
+{
+	return in < out ? out - in - 1 : r->size + out - in - 1;
+}
+
 static u32 ring_space(struct shannon_ring *r)
 {
 	u32 in = shannon_ring_head(r), out = shannon_ring_tail(r);
 
 	if (in >= r->size || out >= r->size)
 		return 0;
-	return in < out ? out - in - 1 : r->size + out - in - 1;
+	return ring_room(r, in, out);
 }
 
 /*
@@ -140,9 +148,10 @@ int shannon_ring_write_frame(struct shannon_pci *sp, struct shannon_ring *r,
 
 	if (len > U16_MAX)
 		return -EMSGSIZE;
+	/* the CP can write the pointers too: use only the values checked */
 	if (in >= r->size || out >= r->size)
 		return -EIO;
-	if (ring_space(r) < total)
+	if (ring_room(r, in, out) < total)
 		return -ENOSPC;
 
 	put_unaligned_le16(SIT_SYNC, hdr);
@@ -165,12 +174,13 @@ int shannon_ring_write_frame(struct shannon_pci *sp, struct shannon_ring *r,
 }
 
 /*
- * Look at the next frame of a RX ring: its header into HDR; returns its
- * payload length, 0 for an empty ring (*TOTAL 0), or an error for a ring
- * that does not hold frames.
+ * Look at the next frame of a RX ring: its header into HDR and where it
+ * starts into *OUT; returns its payload length, 0 for an empty ring
+ * (*TOTAL 0), or an error for a ring that does not hold frames. The ring's
+ * pointers are read once, and only the values checked here are used.
  */
 static int ring_next(struct shannon_pci *sp, struct shannon_ring *r,
-		     u8 *hdr, u32 *total)
+		     u8 *hdr, u32 *out_pos, u32 *total)
 {
 	u32 in = shannon_ring_head(r), out = shannon_ring_tail(r), used, len;
 
@@ -197,15 +207,15 @@ static int ring_next(struct shannon_pci *sp, struct shannon_ring *r,
 				    out, len, used);
 		return -EIO;
 	}
+	*out_pos = out;
 	*total = ALIGN(len, 8);
 	return len - SIT_HDR_LEN;
 }
 
-/* Copy the payload of the frame ring_next() looked at, then drop it */
-static void ring_take(struct shannon_ring *r, void *data, u32 len, u32 total)
+/* Copy the payload of the frame ring_next() found at OUT, then drop it */
+static void ring_take(struct shannon_ring *r, u32 out, void *data, u32 len,
+		      u32 total)
 {
-	u32 out = shannon_ring_tail(r);
-
 	if (len)
 		ring_get(r, (out + SIT_HDR_LEN) % r->size, data, len);
 	/* the data read before the tail that frees it */
@@ -218,16 +228,16 @@ int shannon_ring_read_frame(struct shannon_pci *sp, struct shannon_ring *r,
 			    u8 *ch, void *data, u32 max)
 {
 	u8 hdr[SIT_HDR_LEN];
-	u32 total;
+	u32 out, total;
 	int len;
 
-	len = ring_next(sp, r, hdr, &total);
+	len = ring_next(sp, r, hdr, &out, &total);
 	if (len < 0 || !total)
 		return len;
 	*ch = hdr[8];
 	if (len > max)
 		return -EMSGSIZE;
-	ring_take(r, data, len, total);
+	ring_take(r, out, data, len, total);
 	return len;
 }
 
@@ -347,8 +357,9 @@ out:
  */
 static void shannon_port_deliver(struct shannon_port *port, struct sk_buff *skb)
 {
-	if (port->open ||
-	    (!port->opened && port->backlog++ < SHANNON_RX_BACKLOG))
+	/* open and opened change under the WWAN port's lock, not ipc_lock */
+	if (READ_ONCE(port->open) ||
+	    (!READ_ONCE(port->opened) && port->backlog++ < SHANNON_RX_BACKLOG))
 		wwan_port_rx(port->wwan, skb);
 	else
 		consume_skb(skb);
@@ -373,6 +384,13 @@ static void shannon_port_rx(struct shannon_port *port, u16 cfg,
 	} else if (skb_queue_empty(&port->multi)) {
 		dev_dbg_ratelimited(&port->sp->pdev->dev,
 				    "%s: frame %#x without a start\n", port->name, cfg);
+		consume_skb(skb);
+		return;
+	} else if (skb_queue_len(&port->multi) >= SHANNON_RX_MULTI_MAX) {
+		dev_err_ratelimited(&port->sp->pdev->dev,
+				    "%s: a message of more than %u frames, dropped\n",
+				    port->name, SHANNON_RX_MULTI_MAX);
+		skb_queue_purge(&port->multi);
 		consume_skb(skb);
 		return;
 	}
@@ -412,14 +430,15 @@ static void shannon_link_rx(struct shannon_pci *sp, enum shannon_link_id id)
 	struct shannon_port *port;
 	u8 hdr[SIT_HDR_LEN];
 	struct sk_buff *skb;
-	u32 total;
+	u32 out, total, in;
 	int len;
 
 	for (;;) {
-		len = ring_next(sp, r, hdr, &total);
+		len = ring_next(sp, r, hdr, &out, &total);
 		if (len < 0) {
 			/* nothing in it can be trusted: drop it all */
-			writel(shannon_ring_head(r), r->ptr + 4);
+			in = shannon_ring_head(r);
+			writel(in < r->size ? in : 0, r->ptr + 4);
 			return;
 		}
 		if (!total)
@@ -427,7 +446,7 @@ static void shannon_link_rx(struct shannon_pci *sp, enum shannon_link_id id)
 
 		port = shannon_ch_port(sp, id, hdr[8]);
 		skb = port ? alloc_skb(len, GFP_KERNEL) : NULL;
-		ring_take(r, skb ? skb_put(skb, len) : NULL, skb ? len : 0, total);
+		ring_take(r, out, skb ? skb_put(skb, len) : NULL, skb ? len : 0, total);
 		if (!port) {
 			dev_dbg_ratelimited(&sp->pdev->dev, "RX %d bytes on channel %#x, cfg %#x\n",
 					    len, hdr[8], get_unaligned_le16(hdr + 4));
@@ -477,8 +496,8 @@ static int shannon_port_start(struct wwan_port *wwan)
 {
 	struct shannon_port *port = wwan_port_get_drvdata(wwan);
 
-	port->open = true;
-	port->opened = true;
+	WRITE_ONCE(port->open, true);
+	WRITE_ONCE(port->opened, true);
 	return 0;
 }
 
@@ -486,7 +505,7 @@ static void shannon_port_stop(struct wwan_port *wwan)
 {
 	struct shannon_port *port = wwan_port_get_drvdata(wwan);
 
-	port->open = false;
+	WRITE_ONCE(port->open, false);
 }
 
 static int shannon_port_tx(struct wwan_port *wwan, struct sk_buff *skb)
