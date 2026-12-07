@@ -63,7 +63,7 @@ properties:
     $ref: /schemas/types.yaml#/definitions/string-array
     description:
       What to carry over from the bootloader's /chosen to /chosen, for
-      drivers that need what only the bootloader knows: "node" takes a child
+      drivers that need what only the bootloader knows. "node" takes a child
       node with its properties, "node/property" one property of it. What the
       bootloader does not have is left out.
 

@@ -556,7 +556,7 @@ static int __init fdt_handoff_keep_chosen(void *output, const void *stock,
 		if (!entry)
 			return -FDT_ERR_BADVALUE;
 		slash = strchr(entry, '/');
-		len = slash ? slash - entry : strlen(entry);
+		len = slash ? (int)(slash - entry) : (int)strlen(entry);
 
 		src = fdt_subnode_offset_namelen(stock, stock_chosen, entry, len);
 		if (src < 0)
