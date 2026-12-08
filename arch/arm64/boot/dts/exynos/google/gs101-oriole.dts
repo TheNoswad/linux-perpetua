@@ -292,6 +292,23 @@
 	status = "okay";
 };
 
+&hsi2c_7 {
+	status = "okay";
+
+	/* Camera PMIC: the sensors' rails */
+	pmic@75 {
+		compatible = "dlg,slg51000";
+		reg = <0x75>;
+		dlg,bb-gpios = <&s2mpg11_pmic 1 GPIO_ACTIVE_HIGH>;
+		dlg,buck-gpios = <&s2mpg11_pmic 3 GPIO_ACTIVE_HIGH>;
+		dlg,cs-gpios = <&s2mpg11_pmic 0 GPIO_ACTIVE_HIGH>;
+		dlg,pu-gpios = <&s2mpg11_pmic 4 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+		};
+	};
+};
+
 &hsi2c_8 {
 	/* As the stock tree: firmware loads take a second at this rate */
 	clock-frequency = <400000>;
@@ -642,6 +659,12 @@
 
 &usi13 {
 	samsung,mode = <USI_MODE_SPI>;
+
+	status = "okay";
+};
+
+&usi7 {
+	samsung,mode = <USI_MODE_I2C>;
 
 	status = "okay";
 };
