@@ -106,13 +106,15 @@
 };
 
 &acpm_ipc {
-	pmic-1 {
+	s2mpg10_pmic: pmic-1 {
 		compatible = "samsung,s2mpg10-pmic";
 		interrupts-extended = <&gpa0 6 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&pmic_int>;
 		system-power-controller;
 		wakeup-source;
+		gpio-controller;
+		#gpio-cells = <2>;
 
 		vinl1m-supply = <&s2mpg11_buck3s>;
 		vinl2m-supply = <&s2mpg11_buck3s>;
@@ -426,12 +428,14 @@
 		};
 	};
 
-	pmic-2 {
+	s2mpg11_pmic: pmic-2 {
 		compatible = "samsung,s2mpg11-pmic";
 		interrupts-extended = <&gpa0 7 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&sub_pmic_int>;
 		wakeup-source;
+		gpio-controller;
+		#gpio-cells = <2>;
 
 		vinl1s-supply = <&s2mpg10_buck8m>;
 		vinl2s-supply = <&s2mpg11_buck6s>;
