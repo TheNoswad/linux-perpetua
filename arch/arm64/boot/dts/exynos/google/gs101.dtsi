@@ -2312,6 +2312,34 @@
 			clocks = <&cmu_csis CLK_GOUT_CSIS_SYSREG_CSIS_PCLK>;
 		};
 
+		csis: csi@1a440000 {
+			compatible = "google,gs101-csis";
+			reg = <0x1a440000 0x80000>, <0x1a4c0000 0x100>,
+			      <0x1a4d0000 0x10000>;
+			reg-names = "link", "ebuf", "dma";
+			interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 305 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "dma0", "dma1", "dma2", "dma3";
+			clocks = <&cmu_csis CLK_GOUT_CSIS_AD_APB_CSIS0_PCLKM>,
+				 <&cmu_csis CLK_GOUT_CSIS_CSISX8_ACLK_C2_CSIS>,
+				 <&cmu_csis CLK_GOUT_CSIS_CSISX8_ACLK_CSIS_DMA>,
+				 <&cmu_csis CLK_GOUT_CSIS_CSISX8_ACLK_EBUF>,
+				 <&acpm_ipc GS101_CLK_ACPM_DVFS_CAM>;
+			clock-names = "pclk", "link", "dma", "ebuf", "dvfs";
+			samsung,sysreg = <&sysreg_csis>;
+			status = "disabled";
+		};
+
+		csis_phy: phy@1a4f0000 {
+			compatible = "google,gs101-mipi-dcphy";
+			reg = <0x1a4f0000 0x10000>;
+			#phy-cells = <1>;
+			samsung,pmu-syscon = <&pmu_system_controller 0x3ebc>;
+			samsung,sysreg = <&sysreg_csis 0x500>;
+		};
+
 		cmu_dpu: clock-controller@1c000000 {
 			compatible = "google,gs101-cmu-dpu";
 			reg = <0x1c000000 0x10000>;
