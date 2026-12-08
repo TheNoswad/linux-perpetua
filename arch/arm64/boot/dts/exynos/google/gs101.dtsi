@@ -2295,6 +2295,23 @@
 			#iommu-cells = <0>;
 		};
 
+		cmu_csis: clock-controller@1a400000 {
+			compatible = "google,gs101-cmu-csis";
+			reg = <0x1a400000 0x10000>;
+			#clock-cells = <1>;
+
+			clocks = <&ext_24_5m>,
+				 <&cmu_top CLK_DOUT_CMU_CSIS_BUS>;
+			clock-names = "oscclk", "bus";
+			samsung,sysreg = <&sysreg_csis>;
+		};
+
+		sysreg_csis: syscon@1a420000 {
+			compatible = "google,gs101-csis-sysreg", "syscon";
+			reg = <0x1a420000 0x10000>;
+			clocks = <&cmu_csis CLK_GOUT_CSIS_SYSREG_CSIS_PCLK>;
+		};
+
 		cmu_dpu: clock-controller@1c000000 {
 			compatible = "google,gs101-cmu-dpu";
 			reg = <0x1c000000 0x10000>;

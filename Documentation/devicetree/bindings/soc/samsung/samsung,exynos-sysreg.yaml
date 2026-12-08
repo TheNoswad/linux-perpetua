@@ -15,6 +15,7 @@ properties:
       - items:
           - enum:
               - google,gs101-apm-sysreg
+              - google,gs101-csis-sysreg
               - google,gs101-dpu-sysreg
               - google,gs101-hsi0-sysreg
               - google,gs101-hsi1-sysreg
@@ -95,6 +96,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - google,gs101-csis-sysreg
               - google,gs101-dpu-sysreg
               - google,gs101-hsi0-sysreg
               - google,gs101-hsi1-sysreg
