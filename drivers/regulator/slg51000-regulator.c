@@ -12,6 +12,7 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -23,6 +24,24 @@
 #define SLG51000_MAX_EVT_REGISTER       8
 #define SLG51000_LDOHP_LV_MIN           1200000
 #define SLG51000_LDOHP_HV_MIN           2400000
+
+/*
+ * The OTP routes the eight resource control bits of MATRIX_CONF_A to the LDO
+ * enables through a mux array. Each mux input selects a source: 0 is never
+ * on, 2 to 9 are control bits 0 to 7, and from 0x2b on the outputs of 3-input
+ * look-up tables, whose inputs are mux inputs too.
+ */
+#define SLG51000_MUX_GPIO1		16	/* GPIO1 to GPIO4 outputs */
+#define SLG51000_MUX_LDO1		21	/* LDO1 to LDO7 enables */
+#define SLG51000_MUX_LUT0		29	/* three inputs per table */
+#define SLG51000_MUX_NUM		(SLG51000_MUX_LUT0 + 3 * SLG51000_NUM_LUTS)
+#define SLG51000_SRC_NONE		0
+#define SLG51000_SRC_BIT0		2
+#define SLG51000_SRC_LUT0		0x2b
+#define SLG51000_NUM_LUTS		3
+#define SLG51000_NUM_GPIOS		4
+#define SLG51000_NUM_CTRL_BITS		8
+#define SLG51000_LUT_OR3		0xfe
 
 enum slg51000_regulators {
 	SLG51000_REGULATOR_LDO1 = 0,
@@ -42,6 +61,11 @@ struct slg51000 {
 	struct regulator_dev *rdev[SLG51000_MAX_REGULATORS];
 	struct gpio_desc *cs_gpiod;
 	int chip_irq;
+	/* Serialises the control bits that more than one LDO shares */
+	struct mutex ctrl_lock;
+	u8 ctrl_bit[SLG51000_MAX_REGULATORS];
+	u8 ctrl_users[SLG51000_NUM_CTRL_BITS];
+	bool enabled[SLG51000_MAX_REGULATORS];
 };
 
 struct slg51000_evt_sta {
@@ -178,10 +202,73 @@ static const struct regmap_config slg51000_regmap_config = {
 	.volatile_table = &slg51000_volatile_table,
 };
 
+/*
+ * A control bit may switch more than one LDO: it is set while any of them is
+ * enabled, and each LDO reports its own state.
+ */
+static int slg51000_ctrl_enable(struct regulator_dev *rdev)
+{
+	struct slg51000 *chip = rdev_get_drvdata(rdev);
+	int id = rdev_get_id(rdev);
+	u8 bit = chip->ctrl_bit[id];
+	int ret = 0;
+
+	mutex_lock(&chip->ctrl_lock);
+	if (!chip->enabled[id]) {
+		if (!chip->ctrl_users[bit])
+			ret = regmap_set_bits(chip->regmap,
+					      SLG51000_SYSCTL_MATRIX_CONF_A,
+					      BIT(bit));
+		if (!ret) {
+			chip->ctrl_users[bit]++;
+			chip->enabled[id] = true;
+		}
+	}
+	mutex_unlock(&chip->ctrl_lock);
+
+	return ret;
+}
+
+static int slg51000_ctrl_disable(struct regulator_dev *rdev)
+{
+	struct slg51000 *chip = rdev_get_drvdata(rdev);
+	int id = rdev_get_id(rdev);
+	u8 bit = chip->ctrl_bit[id];
+	int ret = 0;
+
+	mutex_lock(&chip->ctrl_lock);
+	if (chip->enabled[id]) {
+		if (chip->ctrl_users[bit] == 1)
+			ret = regmap_clear_bits(chip->regmap,
+						SLG51000_SYSCTL_MATRIX_CONF_A,
+						BIT(bit));
+		if (!ret) {
+			chip->ctrl_users[bit]--;
+			chip->enabled[id] = false;
+		}
+	}
+	mutex_unlock(&chip->ctrl_lock);
+
+	return ret;
+}
+
+static int slg51000_ctrl_is_enabled(struct regulator_dev *rdev)
+{
+	struct slg51000 *chip = rdev_get_drvdata(rdev);
+	int id = rdev_get_id(rdev);
+	bool enabled;
+
+	mutex_lock(&chip->ctrl_lock);
+	enabled = chip->enabled[id];
+	mutex_unlock(&chip->ctrl_lock);
+
+	return enabled;
+}
+
 static const struct regulator_ops slg51000_regl_ops = {
-	.enable = regulator_enable_regmap,
-	.disable = regulator_disable_regmap,
-	.is_enabled = regulator_is_enabled_regmap,
+	.enable = slg51000_ctrl_enable,
+	.disable = slg51000_ctrl_disable,
+	.is_enabled = slg51000_ctrl_is_enabled,
 	.list_voltage = regulator_list_voltage_linear,
 	.map_voltage = regulator_map_voltage_linear,
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
@@ -189,9 +276,9 @@ static const struct regulator_ops slg51000_regl_ops = {
 };
 
 static const struct regulator_ops slg51000_switch_ops = {
-	.enable = regulator_enable_regmap,
-	.disable = regulator_disable_regmap,
-	.is_enabled = regulator_is_enabled_regmap,
+	.enable = slg51000_ctrl_enable,
+	.disable = slg51000_ctrl_disable,
+	.is_enabled = slg51000_ctrl_is_enabled,
 };
 
 static int slg51000_of_parse_cb(struct device_node *np,
@@ -225,8 +312,6 @@ static int slg51000_of_parse_cb(struct device_node *np,
 		.linear_min_sel = 0,                               \
 		.vsel_mask = SLG51000_VSEL_MASK,                   \
 		.vsel_reg = SLG51000_##_id##_VSEL,                 \
-		.enable_reg = SLG51000_SYSCTL_MATRIX_CONF_A,       \
-		.enable_mask = BIT(SLG51000_REGULATOR_##_id),      \
 		.type = REGULATOR_VOLTAGE,                         \
 		.owner = THIS_MODULE,                              \
 	}
@@ -240,6 +325,118 @@ static struct regulator_desc regls_desc[SLG51000_MAX_REGULATORS] = {
 	SLG51000_REGL_DESC(LDO6, ldo6, "vin6",  400000,  5000),
 	SLG51000_REGL_DESC(LDO7, ldo7, "vin7", 1200000, 10000),
 };
+
+/* The control bits that switch a mux input on, 0 if none, -EINVAL if unknown */
+static int slg51000_src_bits(const u8 *mux, const u8 *lut, unsigned int input)
+{
+	unsigned int src = mux[input] & SLG51000_INPUT_SEL_MASK;
+	unsigned int n, k;
+	int bits = 0;
+
+	if (src == SLG51000_SRC_NONE)
+		return 0;
+	if (src >= SLG51000_SRC_BIT0 &&
+	    src < SLG51000_SRC_BIT0 + SLG51000_NUM_CTRL_BITS)
+		return BIT(src - SLG51000_SRC_BIT0);
+
+	n = src - SLG51000_SRC_LUT0;
+	if (src < SLG51000_SRC_LUT0 || n >= SLG51000_NUM_LUTS ||
+	    lut[n] != SLG51000_LUT_OR3)
+		return -EINVAL;
+
+	/* A table that ORs control bits */
+	for (k = 0; k < 3; k++) {
+		src = mux[SLG51000_MUX_LUT0 + 3 * n + k] & SLG51000_INPUT_SEL_MASK;
+		if (src == SLG51000_SRC_NONE)
+			continue;
+		if (src < SLG51000_SRC_BIT0 ||
+		    src >= SLG51000_SRC_BIT0 + SLG51000_NUM_CTRL_BITS)
+			return -EINVAL;
+		bits |= BIT(src - SLG51000_SRC_BIT0);
+	}
+
+	return bits;
+}
+
+/*
+ * Find the control bit that switches each LDO. Without a routing this driver
+ * understands, control bit N-1 switches LDO N. When several bits switch an
+ * LDO, take the one with the fewest side effects: a GPIO output it also
+ * drives counts more than another LDO it also enables.
+ */
+static int slg51000_read_routing(struct slg51000 *chip)
+{
+	int ldo_bits[SLG51000_MAX_REGULATORS], gpio_bits = 0;
+	u8 mux[SLG51000_MUX_NUM], lut[SLG51000_NUM_LUTS];
+	u8 gpio_conf[SLG51000_NUM_GPIOS];
+	unsigned int conf_a, id, i, b;
+	int ret, bits;
+
+	ret = regmap_bulk_read(chip->regmap, SLG51000_MUXARRAY_INPUT_SEL_0,
+			       mux, sizeof(mux));
+	if (!ret)
+		ret = regmap_bulk_read(chip->regmap,
+				       SLG51000_LUTARRAY_LUT_VAL_0, lut,
+				       sizeof(lut));
+	if (!ret)
+		ret = regmap_bulk_read(chip->regmap, SLG51000_IO_GPIO1_CONF,
+				       gpio_conf, sizeof(gpio_conf));
+	if (!ret)
+		ret = regmap_read(chip->regmap, SLG51000_SYSCTL_MATRIX_CONF_A,
+				  &conf_a);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < SLG51000_NUM_GPIOS; i++) {
+		if (!(gpio_conf[i] & SLG51000_GPIO_DIR_MASK))
+			continue;
+		bits = slg51000_src_bits(mux, lut, SLG51000_MUX_GPIO1 + i);
+		if (bits > 0)
+			gpio_bits |= bits;
+	}
+
+	for (id = 0; id < SLG51000_MAX_REGULATORS; id++)
+		ldo_bits[id] = slg51000_src_bits(mux, lut,
+						 SLG51000_MUX_LDO1 + id);
+
+	for (id = 0; id < SLG51000_MAX_REGULATORS; id++) {
+		unsigned int best = id, best_cost = UINT_MAX;
+
+		bits = ldo_bits[id];
+		for (b = 0; bits > 0 && b < SLG51000_NUM_CTRL_BITS; b++) {
+			unsigned int cost = 0;
+
+			if (!(bits & BIT(b)))
+				continue;
+			for (i = 0; i < SLG51000_MAX_REGULATORS; i++)
+				if (i != id && ldo_bits[i] > 0 &&
+				    (ldo_bits[i] & BIT(b)))
+					cost++;
+			if (gpio_bits & BIT(b))
+				cost += SLG51000_MAX_REGULATORS;
+			if (cost < best_cost) {
+				best = b;
+				best_cost = cost;
+			}
+		}
+
+		chip->ctrl_bit[id] = best;
+		if (best != id)
+			dev_dbg(chip->dev, "ldo%u switched by control bit %u\n",
+				id + 1, best);
+	}
+
+	/* What the bootloader left on stays on, with its users counted */
+	for (id = 0; id < SLG51000_MAX_REGULATORS; id++) {
+		b = chip->ctrl_bit[id];
+		if (conf_a & BIT(b)) {
+			chip->enabled[id] = true;
+			chip->ctrl_users[b]++;
+		}
+	}
+
+	return 0;
+}
 
 static int slg51000_regulator_init(struct slg51000 *chip)
 {
@@ -501,6 +698,17 @@ static int slg51000_i2c_probe(struct i2c_client *client)
 		dev_err(dev, "Failed to allocate register map: %d\n",
 			error);
 		return error;
+	}
+
+	ret = devm_mutex_init(dev, &chip->ctrl_lock);
+	if (ret)
+		return ret;
+
+	ret = slg51000_read_routing(chip);
+	if (ret < 0) {
+		dev_err(chip->dev, "Failed to read the enable routing(%d)\n",
+			ret);
+		return ret;
 	}
 
 	ret = slg51000_regulator_init(chip);
