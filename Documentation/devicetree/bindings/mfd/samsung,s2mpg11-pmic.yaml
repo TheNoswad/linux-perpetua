@@ -22,6 +22,11 @@ properties:
   compatible:
     const: samsung,s2mpg11-pmic
 
+  "#gpio-cells":
+    const: 2
+
+  gpio-controller: true
+
   interrupts:
     maxItems: 1
 
@@ -73,6 +78,8 @@ examples:
         pinctrl-names = "default";
         pinctrl-0 = <&pmic_int>;
         wakeup-source;
+        gpio-controller;
+        #gpio-cells = <2>;
 
         vinl1s-supply = <&buck8m>;
         vinl2s-supply = <&buck6s>;

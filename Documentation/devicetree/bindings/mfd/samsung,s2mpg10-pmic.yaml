@@ -27,6 +27,11 @@ properties:
     description:
       Child node describing clock provider.
 
+  "#gpio-cells":
+    const: 2
+
+  gpio-controller: true
+
   interrupts:
     maxItems: 1
 
