@@ -435,29 +435,62 @@ static void slg51000_clear_fault_log(struct slg51000 *chip)
 		dev_dbg(chip->dev, "Fault log: FLT_POR\n");
 }
 
+/*
+ * The buck-boost and buck converters that feed the low-voltage LDOs come
+ * up first, 2 ms apart. CS then wakes the chip, which is ready about 10 ms
+ * later, and PU last starts its power-up sequencer.
+ */
+static int slg51000_power_up(struct device *dev, struct slg51000 *chip)
+{
+	struct gpio_desc *gpiod;
+
+	gpiod = devm_gpiod_get_optional(dev, "dlg,bb", GPIOD_OUT_HIGH);
+	if (IS_ERR(gpiod))
+		return PTR_ERR(gpiod);
+	if (gpiod)
+		usleep_range(2000, 2100);
+
+	gpiod = devm_gpiod_get_optional(dev, "dlg,buck", GPIOD_OUT_HIGH);
+	if (IS_ERR(gpiod))
+		return PTR_ERR(gpiod);
+	if (gpiod)
+		usleep_range(2000, 2100);
+
+	gpiod = devm_gpiod_get_optional(dev, "dlg,cs",
+					GPIOD_OUT_HIGH |
+					GPIOD_FLAGS_BIT_NONEXCLUSIVE);
+	if (IS_ERR(gpiod))
+		return PTR_ERR(gpiod);
+
+	if (gpiod) {
+		dev_info(dev, "Found chip selector property\n");
+		chip->cs_gpiod = gpiod;
+	}
+
+	usleep_range(10000, 11000);
+
+	gpiod = devm_gpiod_get_optional(dev, "dlg,pu", GPIOD_OUT_HIGH);
+	if (IS_ERR(gpiod))
+		return PTR_ERR(gpiod);
+	if (gpiod)
+		usleep_range(1000, 1100);
+
+	return 0;
+}
+
 static int slg51000_i2c_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct slg51000 *chip;
-	struct gpio_desc *cs_gpiod;
 	int error, ret;
 
 	chip = devm_kzalloc(dev, sizeof(struct slg51000), GFP_KERNEL);
 	if (!chip)
 		return -ENOMEM;
 
-	cs_gpiod = devm_gpiod_get_optional(dev, "dlg,cs",
-					   GPIOD_OUT_HIGH |
-						GPIOD_FLAGS_BIT_NONEXCLUSIVE);
-	if (IS_ERR(cs_gpiod))
-		return PTR_ERR(cs_gpiod);
-
-	if (cs_gpiod) {
-		dev_info(dev, "Found chip selector property\n");
-		chip->cs_gpiod = cs_gpiod;
-	}
-
-	usleep_range(10000, 11000);
+	ret = slg51000_power_up(dev, chip);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to power up\n");
 
 	i2c_set_clientdata(client, chip);
 	chip->chip_irq = client->irq;
