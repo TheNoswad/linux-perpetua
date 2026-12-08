@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/phy/google,gs101-mipi-dcphy.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google gs101 camera MIPI D-PHY receivers
+
+maintainers:
+  - Noswad <64293615+TheNoswad@users.noreply.github.com>
+
+description: |
+  The Samsung MIPI D/C-PHY block in front of the gs101 CSIS camera
+  receivers. It has eight receiver ports, one for each CSIS link, and one
+  bias block they share. A port takes a clock lane and up to four data
+  lanes; a port that uses more lanes than its own takes over the lane
+  registers of the next port, which is then unusable. The PHY cell is
+  the port number, 0 to 7.
+
+  Each port has a reset bit in the CSIS system registers, and the whole
+  block one isolation control in the PMU.
+
+properties:
+  compatible:
+    const: google,gs101-mipi-dcphy
+
+  reg:
+    maxItems: 1
+
+  "#phy-cells":
+    const: 1
+
+  samsung,pmu-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: phandle of the PMU
+          - description: offset of the PHY isolation register in the PMU
+    description:
+      The PMU register that isolates the PHY block.
+
+  samsung,sysreg:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: phandle of the CSIS system registers
+          - description: offset of the register holding the ports' resets
+    description:
+      The CSIS system register whose bit n releases port n from reset.
+
+required:
+  - compatible
+  - reg
+  - "#phy-cells"
+  - samsung,pmu-syscon
+  - samsung,sysreg
+
+additionalProperties: false
+
+examples:
+  - |
+    phy@1a4f0000 {
+        compatible = "google,gs101-mipi-dcphy";
+        reg = <0x1a4f0000 0x10000>;
+        #phy-cells = <1>;
+        samsung,pmu-syscon = <&pmu_system_controller 0x3ebc>;
+        samsung,sysreg = <&sysreg_csis 0x500>;
+    };
