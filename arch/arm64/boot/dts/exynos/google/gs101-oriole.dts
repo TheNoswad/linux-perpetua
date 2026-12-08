@@ -199,6 +199,14 @@
 			reg = <0x0 0xf6200000 0x1000>;
 			no-map;
 		};
+
+		/* camera frames: the CSIS write DMA takes 32-bit addresses */
+		camera_pool: camera-pool {
+			compatible = "shared-dma-pool";
+			size = <0x8000000>;
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+			reusable;
+		};
 	};
 };
 
@@ -263,6 +271,28 @@
 	status = "okay";
 };
 
+&csis {
+	phys = <&csis_phy 4>;
+	phy-names = "link4";
+	memory-region = <&camera_pool>;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Front camera */
+		port@4 {
+			reg = <4>;
+
+			csis_link4_in: endpoint {
+				remote-endpoint = <&imx355_out>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+	};
+};
+
 &decon0 {
 	status = "okay";
 };
@@ -312,7 +342,8 @@
 		rotation = <270>;
 
 		port {
-			endpoint {
+			imx355_out: endpoint {
+				remote-endpoint = <&csis_link4_in>;
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <360448000>;
 			};
