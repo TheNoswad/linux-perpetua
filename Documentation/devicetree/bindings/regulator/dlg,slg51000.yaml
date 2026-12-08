@@ -25,6 +25,24 @@ properties:
     description:
       GPIO for chip select
 
+  dlg,bb-gpios:
+    maxItems: 1
+    description:
+      GPIO that enables the buck-boost converter feeding the low-voltage
+      LDOs, driven high before chip select
+
+  dlg,buck-gpios:
+    maxItems: 1
+    description:
+      GPIO that enables the buck converter feeding the low-voltage LDOs,
+      driven high before chip select
+
+  dlg,pu-gpios:
+    maxItems: 1
+    description:
+      GPIO that starts the power-up sequencer, driven high once the chip is
+      ready after chip select
+
   vin3-supply:
     description:
       Input supply for ldo3, required if regulator is enabled
