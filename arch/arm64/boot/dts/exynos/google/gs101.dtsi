@@ -2312,6 +2312,14 @@
 			clocks = <&cmu_csis CLK_GOUT_CSIS_SYSREG_CSIS_PCLK>;
 		};
 
+		csis_phy: phy@1a4f0000 {
+			compatible = "google,gs101-mipi-dcphy";
+			reg = <0x1a4f0000 0x10000>;
+			#phy-cells = <1>;
+			samsung,pmu-syscon = <&pmu_system_controller 0x3ebc>;
+			samsung,sysreg = <&sysreg_csis 0x500>;
+		};
+
 		cmu_dpu: clock-controller@1c000000 {
 			compatible = "google,gs101-cmu-dpu";
 			reg = <0x1c000000 0x10000>;
