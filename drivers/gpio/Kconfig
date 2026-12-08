@@ -1650,6 +1650,17 @@ config GPIO_RC5T583
 	  This driver provides the support for driving/reading the GPIO pins
 	  of RC5T583 device through standard GPIO library.
 
+config GPIO_S2MPG10
+	tristate "Samsung S2MPG10/S2MPG11 PMIC GPIO support"
+	depends on MFD_SEC_ACPM || COMPILE_TEST
+	select GPIO_REGMAP
+	help
+	  Support for the six general purpose pins of each Samsung S2MPG10
+	  and S2MPG11 PMIC, found in Google Tensor (gs101) phones.
+
+	  This driver can also be built as a module. If so, the module will be
+	  called gpio-s2mpg10.
+
 config GPIO_SL28CPLD
 	tristate "Kontron sl28cpld GPIO support"
 	depends on MFD_SL28CPLD || COMPILE_TEST
