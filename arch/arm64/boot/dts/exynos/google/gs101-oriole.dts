@@ -292,6 +292,34 @@
 	status = "okay";
 };
 
+&hsi2c_2 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* Front camera */
+	camera@1a {
+		compatible = "sony,imx355";
+		reg = <0x1a>;
+		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK1>;
+		pinctrl-0 = <&sensor_mclk2_fn>;
+		pinctrl-names = "default";
+		reset-gpios = <&gpp4 2 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&cam_ldo3>;
+		dvdd-supply = <&cam_ldo6>;
+		dovdd-supply = <&cam_ldo7>;
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <360448000>;
+			};
+		};
+	};
+};
+
 &hsi2c_7 {
 	status = "okay";
 
@@ -305,6 +333,26 @@
 		dlg,pu-gpios = <&s2mpg11_pmic 4 GPIO_ACTIVE_HIGH>;
 
 		regulators {
+			/* Front camera analog */
+			cam_ldo3: ldo3 {
+				regulator-name = "cam_ldo3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* Front camera core */
+			cam_ldo6: ldo6 {
+				regulator-name = "cam_ldo6";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			/* The camera sensors' interfaces */
+			cam_ldo7: ldo7 {
+				regulator-name = "cam_ldo7";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
 		};
 	};
 };
@@ -659,6 +707,12 @@
 
 &usi13 {
 	samsung,mode = <USI_MODE_SPI>;
+
+	status = "okay";
+};
+
+&usi2 {
+	samsung,mode = <USI_MODE_I2C>;
 
 	status = "okay";
 };
