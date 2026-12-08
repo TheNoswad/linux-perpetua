@@ -134,6 +134,8 @@ struct imx355_clk_params {
  * In 2 lane mode the MIPI rate is 444MHz (888Mbit/s) and pixel rate
  * 177.6MPix/s with a 24MHz clock, and 441.6MHz (883.2Mbit/s) and 176.6MPix/s
  * with a 19.2MHz clock.
+ * With a 24.576MHz clock the MIPI rate is 360.448MHz in 4 lane mode and
+ * 442.368MHz in 2 lane mode.
  */
 static const struct imx355_clk_params imx355_clk_params[] = {
 	{
@@ -147,6 +149,12 @@ static const struct imx355_clk_params imx355_clk_params[] = {
 		.extclk_freq = 0x1800,
 		.pll_op_mpy = { 60, 111 },
 		.pll_op_prediv = { 2, 3 }
+	},
+	{
+		.ext_clk = 24576000,
+		.extclk_freq = 0x1893,
+		.pll_op_mpy = { 88, 108 },
+		.pll_op_prediv = { 3, 3 }
 	},
 };
 
