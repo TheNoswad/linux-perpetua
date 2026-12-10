@@ -89,6 +89,8 @@ struct max77759_pack_info {
 #define MAX17042_CRITICAL_SOC		0x03
 
 #define MAX17042_CURRENT_LSB		1562500ll /* 1.5625µV/Rsense */
+/* Battery current, in either direction, that counts as neither charging nor discharging */
+#define MAX17042_IDLE_CURRENT_UA	50000
 #define MAX17042_CAPACITY_LSB		5000000ll /* 5.0µVH/Rsense */
 #define MAX17042_TIME_LSB		5625 / 1000 /* s */
 #define MAX17042_VOLTAGE_LSB		625 / 8 /* µV */
@@ -266,16 +268,24 @@ static int max17042_get_status(struct max17042_chip *chip, int *status)
 		return 0;
 	}
 
-	ret = regmap_read(chip->regmap, MAX17042_Current, &data);
+	ret = regmap_read(chip->regmap, MAX17042_AvgCurrent, &data);
 	if (ret < 0)
 		return ret;
 
-	current_now = sign_extend32(data, 15);
+	current_now = div_s64(sign_extend64(data, 15) * MAX17042_CURRENT_LSB,
+			      chip->r_sns);
 
-	if (current_now > 0)
+	/*
+	 * A charger that has finished, or holds the battery at a charge limit,
+	 * runs the system itself: the battery current then stays around zero.
+	 * Only a load the supply cannot carry makes the battery discharge.
+	 */
+	if (current_now > MAX17042_IDLE_CURRENT_UA)
 		*status = POWER_SUPPLY_STATUS_CHARGING;
-	else
+	else if (current_now < -MAX17042_IDLE_CURRENT_UA)
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	else
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 
 	return 0;
 }
