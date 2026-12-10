@@ -10,6 +10,7 @@
 
 #include <linux/acpi.h>
 #include <linux/crc8.h>
+#include <linux/ctype.h>
 #include <linux/devm-helpers.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -64,6 +65,13 @@
 #define MAX77759_CYCLES_WRAP	655	/* the Cycles register wraps here */
 
 DECLARE_CRC8_TABLE(max77759_crc8_table);
+
+/* What the pack EEPROM says about the pack, for userspace */
+struct max77759_pack_info {
+	char serial[24];
+	char part[11];
+	int year, month, day;	/* 0 when unknown */
+};
 
 #define VFSOC0_LOCK		0x0000
 #define VFSOC0_UNLOCK		0x0080
@@ -146,6 +154,7 @@ struct max17042_chip {
 	struct max17042_config_data *config_data;
 	struct max77759_model *model;
 	unsigned int cycles_offset;
+	struct max77759_pack_info pack;
 	struct delayed_work work;
 	int    irq;
 	int    task_period;
@@ -1548,6 +1557,141 @@ static void max17042_init_worker(struct work_struct *work)
 }
 
 #ifdef CONFIG_OF
+static int max77759_read_pack_cell(struct device *dev, const char *name,
+				   u8 **buf, size_t *len)
+{
+	struct nvmem_cell *cell;
+
+	cell = nvmem_cell_get(dev, name);
+	if (IS_ERR(cell))
+		return PTR_ERR(cell);
+	*buf = nvmem_cell_read(cell, len);
+	nvmem_cell_put(cell);
+
+	return PTR_ERR_OR_ZERO(*buf);
+}
+
+/* Printable characters at the start of an EEPROM cell, as a string */
+static void max77759_read_pack_string(struct device *dev, const char *name,
+				      char *out, size_t size)
+{
+	size_t len, i;
+	u8 *buf;
+
+	if (max77759_read_pack_cell(dev, name, &buf, &len))
+		return;
+
+	for (i = 0; i < len && i < size - 1 && isgraph(buf[i]); i++)
+		out[i] = buf[i];
+	out[i] = '\0';
+	kfree(buf);
+}
+
+/* One character of a date code: 0-9, then A-Z without I and O */
+static int max77759_date_digit(u8 c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'A' && c <= 'H')
+		return c - 'A' + 10;
+	if (c >= 'J' && c <= 'N')
+		return c - 'J' + 18;
+	if (c >= 'P' && c <= 'Z')
+		return c - 'P' + 23;
+	return -EINVAL;
+}
+
+/*
+ * The pack's serial number, part number and manufacture date, in the layout
+ * Google's Android driver reads them (google_eeprom.c). The date is three
+ * date-code characters: year since 2020, month and day.
+ */
+static void max77759_read_pack_info(struct max17042_chip *chip)
+{
+	struct max77759_pack_info *pack = &chip->pack;
+	struct device *dev = chip->dev;
+	int year, month, day;
+	size_t len;
+	u8 *buf;
+
+	max77759_read_pack_string(dev, "serial-number", pack->serial,
+				  sizeof(pack->serial));
+	max77759_read_pack_string(dev, "part-number", pack->part,
+				  sizeof(pack->part));
+
+	if (max77759_read_pack_cell(dev, "manufacture-date", &buf, &len))
+		return;
+	if (len == 3) {
+		year = max77759_date_digit(buf[0]);
+		month = max77759_date_digit(buf[1]);
+		day = max77759_date_digit(buf[2]);
+		if (year >= 0 && month >= 1 && month <= 12 &&
+		    day >= 1 && day <= 31) {
+			pack->year = 2020 + year;
+			pack->month = month;
+			pack->day = day;
+		}
+	}
+	kfree(buf);
+}
+
+static const enum power_supply_property max77759_pack_props[] = {
+	POWER_SUPPLY_PROP_SERIAL_NUMBER,
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_MANUFACTURE_YEAR,
+	POWER_SUPPLY_PROP_MANUFACTURE_MONTH,
+	POWER_SUPPLY_PROP_MANUFACTURE_DAY,
+};
+
+static int max77759_pack_get_property(struct power_supply *psy,
+				      const struct power_supply_ext *ext,
+				      void *data,
+				      enum power_supply_property psp,
+				      union power_supply_propval *val)
+{
+	const struct max77759_pack_info *pack = data;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_SERIAL_NUMBER:
+		if (!pack->serial[0])
+			return -ENODATA;
+		val->strval = pack->serial;
+		return 0;
+	case POWER_SUPPLY_PROP_MODEL_NAME:
+		if (!pack->part[0])
+			return -ENODATA;
+		val->strval = pack->part;
+		return 0;
+	case POWER_SUPPLY_PROP_MANUFACTURE_YEAR:
+		val->intval = pack->year;
+		break;
+	case POWER_SUPPLY_PROP_MANUFACTURE_MONTH:
+		val->intval = pack->month;
+		break;
+	case POWER_SUPPLY_PROP_MANUFACTURE_DAY:
+		val->intval = pack->day;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return val->intval ? 0 : -ENODATA;
+}
+
+static const struct power_supply_ext max77759_pack_ext = {
+	.name		= "max77759-pack",
+	.properties	= max77759_pack_props,
+	.num_properties	= ARRAY_SIZE(max77759_pack_props),
+	.get_property	= max77759_pack_get_property,
+};
+
+static void max77759_unregister_pack_ext(void *data)
+{
+	struct max17042_chip *chip = data;
+
+	power_supply_unregister_extension(chip->battery, &max77759_pack_ext);
+}
+
 /*
  * Battery packs from different cell vendors need different models. Pick the
  * model child node whose maxim,battery-id matches the "battery-id" nvmem cell,
@@ -1605,6 +1749,7 @@ static int max17042_parse_dt(struct max17042_chip *chip)
 {
 	struct device_node *np = chip->dev->of_node;
 	u32 prop;
+	int ret;
 
 	/*
 	 * Require current sense resistor value to be specified for
@@ -1632,8 +1777,12 @@ static int max17042_parse_dt(struct max17042_chip *chip)
 	else
 		chip->vmax = prop;
 
-	if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX77759)
-		return max77759_parse_model(chip);
+	if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX77759) {
+		ret = max77759_parse_model(chip);
+		if (ret)
+			return ret;
+		max77759_read_pack_info(chip);
+	}
 
 	return 0;
 }
@@ -1947,6 +2096,19 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 	if (IS_ERR(chip->battery))
 		return dev_err_probe(dev, PTR_ERR(chip->battery),
 				     "failed: power supply register\n");
+
+	if (chip->pack.serial[0] || chip->pack.part[0] || chip->pack.year) {
+		ret = power_supply_register_extension(chip->battery,
+						      &max77759_pack_ext, dev,
+						      &chip->pack);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to add pack information\n");
+		ret = devm_add_action_or_reset(dev, max77759_unregister_pack_ext,
+					       chip);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * Some firmwares do not set FullSOCThr, Enable End-of-Charge Detection
