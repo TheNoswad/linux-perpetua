@@ -29,6 +29,13 @@
 /* USB 2.0 configured-device current, for a Default-USB-power source */
 #define CHGIN_ILIM_USB_DEFAULT_UA		500000
 
+/*
+ * Top-off: once the charge current has tapered under TO_ITH, keep charging at
+ * the float voltage for this long (code 1 of TO_TIME) before reporting done.
+ */
+#define CHG_CNFG_03_TO_TIME			GENMASK(5, 3)
+#define CHG_TO_TIME_10MIN			1
+
 #define MAX_NUM_RETRIES				3
 #define PSY_WORK_RETRY_DELAY_MS			10
 
@@ -615,6 +622,20 @@ static int max77759_charger_init(struct max77759_charger *chg)
 
 	ret = regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_18,
 				 MAX77759_CHGR_REG_CHG_CNFG_18_WDTEN, 0);
+	if (ret)
+		goto relock;
+
+	/*
+	 * The fuel gauge detects a full battery, and learns its capacity, only
+	 * while a small charge current still flows once its voltage-based
+	 * estimate has reached its full threshold. On an aged battery that can
+	 * come later than the charger ends a short top-off, leaving the gauge
+	 * short of 100 % on a finished charge. Top off long enough for it.
+	 */
+	ret = regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_03,
+				 CHG_CNFG_03_TO_TIME,
+				 FIELD_PREP(CHG_CNFG_03_TO_TIME,
+					    CHG_TO_TIME_10MIN));
 	if (ret)
 		goto relock;
 
