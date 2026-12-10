@@ -46,6 +46,44 @@ properties:
     $ref: /schemas/regulator/regulator.yaml#
     unevaluatedProperties: false
 
+  google,chg-temp-limits:
+    $ref: /schemas/types.yaml#/definitions/int32-array
+    minItems: 2
+    maxItems: 16
+    description:
+      Battery temperature band edges for step charging, in tenths of a
+      degree Celsius, ascending. The charger stops charging below the
+      first and at or above the last.
+
+  google,chg-cv-limits:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 1
+    maxItems: 8
+    description:
+      Float voltage of each step charging tier, in microvolts, ascending.
+      Tiers above the monitored battery's constant-charge-voltage-max are
+      not used.
+
+  google,chg-cc-limits:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 1
+    maxItems: 120
+    description:
+      Charge current of each tier, one row of tiers per temperature band,
+      in percent of the monitored battery's charge-full-design capacity
+      and capped at its constant-charge-current-max. Zero stops charging
+      in that band and tier.
+
+dependentRequired:
+  google,chg-temp-limits:
+    - google,chg-cv-limits
+    - google,chg-cc-limits
+    - monitored-battery
+  google,chg-cv-limits:
+    - google,chg-temp-limits
+  google,chg-cc-limits:
+    - google,chg-temp-limits
+
 required:
   - compatible
   - interrupts
@@ -69,6 +107,18 @@ examples:
             interrupt-controller;
             #interrupt-cells = <2>;
             power-supplies = <&maxtcpci>;
+            monitored-battery = <&battery>;
+
+            google,chg-temp-limits = <0 100 200 420 460 480 550>;
+            google,chg-cv-limits = <4200000 4300000 4450000>;
+            google,chg-cc-limits = <
+                 30  10   0
+                 50  30  30
+                100  70  50
+                 80  50  50
+                 50  50   0
+                 30   0   0
+            >;
 
             chgin-otg-regulator {
                 regulator-name = "chgin-otg";
