@@ -363,6 +363,30 @@ static int set_input_current_limit(struct max77759_charger *chg, int ilim_ua)
 				  regval);
 }
 
+/* The USB types TCPM reports, which this charger passes on */
+#define MAX77759_CHGR_USB_TYPES	(BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | \
+				 BIT(POWER_SUPPLY_USB_TYPE_C) | \
+				 BIT(POWER_SUPPLY_USB_TYPE_PD) | \
+				 BIT(POWER_SUPPLY_USB_TYPE_PD_PPS) | \
+				 BIT(POWER_SUPPLY_USB_TYPE_PD_SPR_AVS) | \
+				 BIT(POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS))
+
+/* What kind of USB source feeds the charger, as TCPM negotiated it */
+static int get_usb_type(struct max77759_charger *chg)
+{
+	struct power_supply *tcpm_psy = READ_ONCE(chg->tcpm_psy);
+	union power_supply_propval val;
+
+	if (!tcpm_psy ||
+	    power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_USB_TYPE,
+				      &val) ||
+	    val.intval < 0 || val.intval >= 32 ||
+	    !(MAX77759_CHGR_USB_TYPES & BIT(val.intval)))
+		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
+
+	return val.intval;
+}
+
 static const enum power_supply_property max77759_charger_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_PRESENT,
@@ -372,6 +396,7 @@ static const enum power_supply_property max77759_charger_props[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_USB_TYPE,
 };
 
 static int max77759_charger_get_property(struct power_supply *psy,
@@ -406,6 +431,9 @@ static int max77759_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 		ret = get_input_current_limit(chg);
 		break;
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		ret = get_usb_type(chg);
+		break;
 	default:
 		ret = -EINVAL;
 	}
@@ -417,6 +445,7 @@ static int max77759_charger_get_property(struct power_supply *psy,
 static const struct power_supply_desc max77759_charger_desc = {
 	.name = "max77759-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
+	.usb_types = MAX77759_CHGR_USB_TYPES,
 	.properties = max77759_charger_props,
 	.num_properties = ARRAY_SIZE(max77759_charger_props),
 	.get_property = max77759_charger_get_property,
