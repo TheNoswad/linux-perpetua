@@ -45,6 +45,14 @@
 #define CV_TIER_DEBOUNCE_MS			60000
 #define ROOM_TEMP_DECI_C			250
 
+/*
+ * Aged batteries: after this many cycles, the step charging currents follow
+ * the capacity the fuel gauge has learned, down to a floor in % of design.
+ */
+#define AGED_GRACE_CYCLES			400
+#define AGED_MIN_CAPACITY_PCT			80
+#define AGED_CAPACITY_STEP_UAH			50000
+
 #define FOREACH_IRQ(S)			\
 	S(AICL),			\
 	S(CHGIN),			\
@@ -109,7 +117,8 @@ struct max77759_charger {
 	int n_temps;
 	int n_tiers;		/* usable tiers, up to fv_max_mv */
 	int cc_stride;		/* tiers per cc_limits row */
-	u32 capacity_uah;
+	u32 capacity_uah;	/* design */
+	u32 charge_capacity_uah; /* what the step currents are a % of */
 	u32 cc_max_ua;
 	u32 fv_max_mv;
 	int tier;
@@ -673,7 +682,7 @@ static int max77759_parse_step_charging(struct max77759_charger *chg)
 
 static int max77759_cc_limit(struct max77759_charger *chg, int band, int tier)
 {
-	u64 cc = (u64)chg->capacity_uah *
+	u64 cc = (u64)chg->charge_capacity_uah *
 		 chg->cc_limits[band * chg->cc_stride + tier];
 
 	return min_t(u64, div_u64(cc, 100), chg->cc_max_ua);
@@ -729,6 +738,32 @@ static void max77759_set_charge_inhibit(struct max77759_charger *chg,
 }
 
 /*
+ * The capacity the step charging currents are a percentage of: the design
+ * capacity, or for an aged battery the full capacity the fuel gauge has
+ * learned, so that a worn battery is charged proportionally gentler. This
+ * follows the lower-bound variant of Google's aged adjusted charging rate.
+ */
+static u32 max77759_charge_capacity(struct max77759_charger *chg)
+{
+	u32 design = chg->capacity_uah;
+	u32 floor = design / 100 * AGED_MIN_CAPACITY_PCT;
+	union power_supply_propval cycles, full;
+
+	if (power_supply_get_property(chg->bat_psy,
+				      POWER_SUPPLY_PROP_CYCLE_COUNT, &cycles) ||
+	    cycles.intval <= AGED_GRACE_CYCLES)
+		return design;
+
+	if (power_supply_get_property(chg->bat_psy,
+				      POWER_SUPPLY_PROP_CHARGE_FULL, &full) ||
+	    full.intval <= 0)
+		return design;
+
+	return rounddown(clamp_t(u32, full.intval, floor, design),
+			 AGED_CAPACITY_STEP_UAH);
+}
+
+/*
  * The charger regulates its float voltage where it measures it, ahead of
  * the battery connector and the sense resistor, so the gauge can read tens
  * of mV less while the charger already holds the tier voltage.
@@ -761,6 +796,7 @@ static void max77759_temp_work(struct work_struct *work)
 		container_of(work, struct max77759_charger, temp_work.work);
 	union power_supply_propval temp, vbat, ibat;
 	int band, cc, next_cc, health;
+	u32 capacity;
 
 	if (!chg->bat_psy) {
 		power_supply_for_each_psy(chg, max77759_find_bat_psy);
@@ -786,6 +822,18 @@ static void max77759_temp_work(struct work_struct *work)
 
 	for (band = 0; temp.intval >= chg->temp_limits[band + 1]; band++)
 		;
+
+	/*
+	 * The learned capacity moves a little with temperature and load: take
+	 * it once per charging session, so the currents stay put meanwhile.
+	 */
+	if (chg->tier < 0) {
+		capacity = max77759_charge_capacity(chg);
+		if (capacity != chg->charge_capacity_uah)
+			dev_info(chg->dev, "step charging for %u mAh of %u mAh design\n",
+				 capacity / 1000, chg->capacity_uah / 1000);
+		chg->charge_capacity_uah = capacity;
+	}
 
 	if (chg->tier < 0) {
 		/* Just plugged in: start at the tier the battery is in */
