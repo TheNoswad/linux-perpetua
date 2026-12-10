@@ -45,6 +45,10 @@
 #define CV_TIER_DEBOUNCE_MS			60000
 #define ROOM_TEMP_DECI_C			250
 
+/* Long_Life charging: stop at this state of charge, resume at or under the other */
+#define CHARGE_LIMIT_STOP_PCT			80
+#define CHARGE_LIMIT_RESUME_PCT			75
+
 /*
  * Aged batteries: after this many cycles, the step charging currents follow
  * the capacity the fuel gauge has learned, down to a floor in % of design.
@@ -110,6 +114,10 @@ struct max77759_charger {
 
 	/* Step charging by battery temperature, see max77759_temp_work() */
 	struct power_supply *bat_psy;
+	struct work_struct bat_work;
+	bool bat_ext;		/* charge_types registered on bat_psy */
+	bool long_life;		/* stop at CHARGE_LIMIT_STOP_PCT */
+	bool limit_hold;	/* stopped at the charge limit */
 	struct delayed_work temp_work;
 	int *temp_limits;	/* tenths of a degree C, n_temps entries */
 	u32 *cv_limits;		/* uV, n_tiers entries */
@@ -698,7 +706,8 @@ static int max77759_find_bat_psy(struct power_supply *psy, void *data)
 
 	for (i = 0; i < psy->num_supplies; i++) {
 		if (!strcmp(psy->supplied_from[i], chg->psy->desc->name)) {
-			chg->bat_psy = power_supply_get_by_name(psy->desc->name);
+			WRITE_ONCE(chg->bat_psy,
+				   power_supply_get_by_name(psy->desc->name));
 			return 1;
 		}
 	}
@@ -714,8 +723,115 @@ static void max77759_put_bat_psy(void *data)
 		power_supply_put(chg->bat_psy);
 }
 
+/*
+ * The charge limit belongs to the battery, where userspace (UPower) looks
+ * for it: Standard charges to full, Long_Life holds the battery at
+ * CHARGE_LIMIT_STOP_PCT, with the step charging table's temperature polling.
+ */
+static const enum power_supply_property max77759_bat_ext_props[] = {
+	POWER_SUPPLY_PROP_CHARGE_TYPES,
+};
+
+static int max77759_bat_ext_get(struct power_supply *psy,
+				const struct power_supply_ext *ext, void *data,
+				enum power_supply_property psp,
+				union power_supply_propval *val)
+{
+	struct max77759_charger *chg = data;
+
+	if (psp != POWER_SUPPLY_PROP_CHARGE_TYPES)
+		return -EINVAL;
+
+	val->intval = READ_ONCE(chg->long_life) ?
+		      POWER_SUPPLY_CHARGE_TYPE_LONGLIFE :
+		      POWER_SUPPLY_CHARGE_TYPE_STANDARD;
+	return 0;
+}
+
+static int max77759_bat_ext_set(struct power_supply *psy,
+				const struct power_supply_ext *ext, void *data,
+				enum power_supply_property psp,
+				const union power_supply_propval *val)
+{
+	struct max77759_charger *chg = data;
+
+	if (psp != POWER_SUPPLY_PROP_CHARGE_TYPES)
+		return -EINVAL;
+
+	switch (val->intval) {
+	case POWER_SUPPLY_CHARGE_TYPE_STANDARD:
+		WRITE_ONCE(chg->long_life, false);
+		break;
+	case POWER_SUPPLY_CHARGE_TYPE_LONGLIFE:
+		WRITE_ONCE(chg->long_life, true);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/* Apply it now if a charger is attached */
+	if (delayed_work_pending(&chg->temp_work))
+		mod_delayed_work(system_percpu_wq, &chg->temp_work, 0);
+
+	return 0;
+}
+
+static int max77759_bat_ext_writeable(struct power_supply *psy,
+				      const struct power_supply_ext *ext,
+				      void *data, enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_TYPES;
+}
+
+static const struct power_supply_ext max77759_bat_ext = {
+	.name			= "max77759-charge-limit",
+	.charge_types		= BIT(POWER_SUPPLY_CHARGE_TYPE_STANDARD) |
+				  BIT(POWER_SUPPLY_CHARGE_TYPE_LONGLIFE),
+	.properties		= max77759_bat_ext_props,
+	.num_properties		= ARRAY_SIZE(max77759_bat_ext_props),
+	.get_property		= max77759_bat_ext_get,
+	.set_property		= max77759_bat_ext_set,
+	.property_is_writeable	= max77759_bat_ext_writeable,
+};
+
+/* Find the battery this charger supplies, once it is registered */
+static void max77759_bat_work(struct work_struct *work)
+{
+	struct max77759_charger *chg =
+		container_of(work, struct max77759_charger, bat_work);
+	int ret;
+
+	if (chg->bat_psy)
+		return;
+
+	power_supply_for_each_psy(chg, max77759_find_bat_psy);
+	if (!chg->bat_psy)
+		return;
+
+	ret = power_supply_register_extension(chg->bat_psy, &max77759_bat_ext,
+					      chg->dev, chg);
+	if (ret) {
+		dev_warn(chg->dev, "no charge limit for the battery: %d\n", ret);
+		return;
+	}
+
+	chg->bat_ext = true;
+	/* Tell userspace the battery now has charge_types */
+	power_supply_changed(chg->bat_psy);
+}
+
+static void max77759_unregister_bat_ext(void *data)
+{
+	struct max77759_charger *chg = data;
+
+	if (chg->bat_ext)
+		power_supply_unregister_extension(chg->bat_psy,
+						  &max77759_bat_ext);
+}
+
 static void max77759_set_charge_inhibit(struct max77759_charger *chg,
-					bool inhibit, int health)
+					bool inhibit, int health,
+					const char *why)
 {
 	enum max77759_chgr_mode mode;
 
@@ -727,8 +843,7 @@ static void max77759_set_charge_inhibit(struct max77759_charger *chg,
 		mode = chg->mode;
 	}
 
-	dev_info(chg->dev, "battery charging %s\n",
-		 inhibit ? "stopped by temperature" : "resumed");
+	dev_info(chg->dev, "battery charging %s\n", inhibit ? why : "resumed");
 
 	if (mode == MAX77759_CHGR_MODE_CHG_BUCK_ON ||
 	    mode == MAX77759_CHGR_MODE_BUCK_ON)
@@ -794,15 +909,12 @@ static void max77759_temp_work(struct work_struct *work)
 {
 	struct max77759_charger *chg =
 		container_of(work, struct max77759_charger, temp_work.work);
-	union power_supply_propval temp, vbat, ibat;
+	union power_supply_propval temp, vbat, ibat, soc;
 	int band, cc, next_cc, health;
 	u32 capacity;
 
-	if (!chg->bat_psy) {
-		power_supply_for_each_psy(chg, max77759_find_bat_psy);
-		if (!chg->bat_psy)
-			goto out;
-	}
+	if (!READ_ONCE(chg->bat_psy))
+		goto out;
 
 	if (power_supply_get_property(chg->bat_psy, POWER_SUPPLY_PROP_TEMP,
 				      &temp) ||
@@ -816,12 +928,27 @@ static void max77759_temp_work(struct work_struct *work)
 	    temp.intval >= chg->temp_limits[chg->n_temps - 1]) {
 		health = temp.intval < chg->temp_limits[0] ?
 			 POWER_SUPPLY_HEALTH_COLD : POWER_SUPPLY_HEALTH_OVERHEAT;
-		max77759_set_charge_inhibit(chg, true, health);
+		max77759_set_charge_inhibit(chg, true, health,
+					    "stopped by temperature");
 		goto out;
 	}
 
 	for (band = 0; temp.intval >= chg->temp_limits[band + 1]; band++)
 		;
+
+	if (!READ_ONCE(chg->long_life))
+		chg->limit_hold = false;
+	else if (!power_supply_get_property(chg->bat_psy,
+					    POWER_SUPPLY_PROP_CAPACITY, &soc))
+		chg->limit_hold = soc.intval >= CHARGE_LIMIT_STOP_PCT ||
+				  (chg->limit_hold &&
+				   soc.intval > CHARGE_LIMIT_RESUME_PCT);
+	if (chg->limit_hold) {
+		max77759_set_charge_inhibit(chg, true,
+					    POWER_SUPPLY_HEALTH_UNKNOWN,
+					    "held at the charge limit");
+		goto out;
+	}
 
 	/*
 	 * The learned capacity moves a little with temperature and load: take
@@ -868,7 +995,8 @@ static void max77759_temp_work(struct work_struct *work)
 		max77759_set_charge_inhibit(chg, true,
 					    temp.intval < ROOM_TEMP_DECI_C ?
 					    POWER_SUPPLY_HEALTH_COOL :
-					    POWER_SUPPLY_HEALTH_WARM);
+					    POWER_SUPPLY_HEALTH_WARM,
+					    "stopped by temperature");
 		goto out;
 	}
 
@@ -880,7 +1008,8 @@ static void max77759_temp_work(struct work_struct *work)
 	chg->cc_ua = cc;
 	set_fast_charge_current_limit(chg, cc);
 	set_float_voltage_limit(chg, chg->cv_limits[chg->tier] / 1000);
-	max77759_set_charge_inhibit(chg, false, POWER_SUPPLY_HEALTH_UNKNOWN);
+	max77759_set_charge_inhibit(chg, false, POWER_SUPPLY_HEALTH_UNKNOWN,
+				    NULL);
 
 out:
 	schedule_delayed_work(&chg->temp_work,
@@ -1020,6 +1149,7 @@ static void psy_work_item(struct work_struct *work)
 			cancel_delayed_work(&chg->temp_work);
 			chg->tier = -1;
 			chg->band = -1;
+			chg->limit_hold = false;
 		}
 	}
 
@@ -1055,6 +1185,10 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
 						    nb);
 	static const char *psy_name = "tcpm-source";
 	struct power_supply *psy = data;
+
+	if (chg->n_temps && !READ_ONCE(chg->bat_psy) &&
+	    psy->desc->type == POWER_SUPPLY_TYPE_BATTERY)
+		schedule_work(&chg->bat_work);
 
 	if (!strnstr(psy->desc->name, psy_name, strlen(psy_name)) ||
 	    evt != PSY_EVENT_PROP_CHANGED)
@@ -1131,6 +1265,14 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = devm_add_action_or_reset(dev, max77759_unregister_bat_ext, chg);
+	if (ret)
+		return ret;
+
+	ret = devm_work_autocancel(dev, &chg->bat_work, max77759_bat_work);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to initialize bat work\n");
+
 	ret = devm_delayed_work_autocancel(dev, &chg->temp_work,
 					   max77759_temp_work);
 	if (ret)
@@ -1151,6 +1293,10 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "Failed to add devm action to unregister psy notifier\n");
+
+	/* The battery may have registered before the notifier */
+	if (chg->n_temps)
+		schedule_work(&chg->bat_work);
 
 	return max77759_init_irqhandler(chg);
 }
