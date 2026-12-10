@@ -67,9 +67,89 @@ properties:
       Voltage threshold to report battery as over voltage (in mV).
       Default is not to report over-voltage events.
 
+  nvmem-cells:
+    minItems: 1
+    items:
+      - description:
+          Byte that identifies the battery pack, usually in the pack EEPROM.
+          It selects the battery model to load.
+      - description:
+          Fuel gauge state saved in the pack, loaded with the model so that
+          what the gauge learned about the pack survives a power-on reset.
+      - description:
+          Cycle count saved in the pack, as half the count, with bit 15
+          set once the gauge's Cycles register has wrapped.
+      - description: Serial number of the pack, as ASCII.
+      - description: Part number of the pack, as ASCII.
+      - description:
+          Manufacture date of the pack, as three date-code characters for
+          the year since 2020, the month and the day, each 0-9 then A-Z
+          without I and O.
+
+  nvmem-cell-names:
+    minItems: 1
+    items:
+      - const: battery-id
+      - const: model-state
+      - const: cycle-count
+      - const: serial-number
+      - const: part-number
+      - const: manufacture-date
+
+patternProperties:
+  "^model-[a-z0-9-]+$":
+    type: object
+    additionalProperties: false
+    description:
+      A ModelGauge m5 battery model, which the driver loads into the fuel
+      gauge after a power-on reset when the battery-id cell matches.
+
+    properties:
+      maxim,battery-id:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 255
+        description:
+          Value of the battery-id nvmem cell for packs this model is for.
+
+      maxim,fg-model:
+        $ref: /schemas/types.yaml#/definitions/uint16-array
+        minItems: 48
+        maxItems: 48
+        description:
+          Cell characterization table, written to the model registers 0x80
+          to 0xaf.
+
+      maxim,fg-params:
+        $ref: /schemas/types.yaml#/definitions/uint16-array
+        minItems: 27
+        maxItems: 27
+        description: |
+          Cell parameters, in the order of Maxim's model files: IAvgEmpty,
+          RelaxCFG, LearnCFG, Config, Config2, FullSOCThr, FullCapRep,
+          DesignCap, dPAcc, dQAcc, FullCapNom, VEmpty, QRTable00,
+          QRTable10, QRTable20, QRTable30, RComp0, TempCo, IChgTerm, TGain,
+          TOff, Curve, MiscCFG, AtRate, ConvgCfg, FilterCFG, TaskPeriod.
+
+    required:
+      - maxim,battery-id
+      - maxim,fg-model
+      - maxim,fg-params
+
 required:
   - compatible
   - reg
+
+if:
+  not:
+    properties:
+      compatible:
+        const: maxim,max77759-fg
+then:
+  properties:
+    nvmem-cells: false
+    nvmem-cell-names: false
+  patternProperties:
+    "^model-[a-z0-9-]+$": false
 
 unevaluatedProperties: false
 
@@ -85,5 +165,61 @@ examples:
         maxim,rsns-microohm = <10000>;
         maxim,over-heat-temp = <600>;
         maxim,over-volt = <4300>;
+      };
+    };
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    i2c {
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      eeprom@50 {
+        compatible = "atmel,24c08";
+        reg = <0x50>;
+
+        nvmem-layout {
+          compatible = "fixed-layout";
+          #address-cells = <1>;
+          #size-cells = <1>;
+
+          battery_id: battery-id@17 {
+            reg = <0x17 0x1>;
+          };
+
+          battery_state: model-state@42 {
+            reg = <0x42 0x17>;
+          };
+
+          battery_cycles: cycle-count@5a {
+            reg = <0x5a 0x2>;
+          };
+        };
+      };
+
+      fuel-gauge@36 {
+        compatible = "maxim,max77759-fg";
+        reg = <0x36>;
+        interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+        shunt-resistor-micro-ohms = <5000>;
+        nvmem-cells = <&battery_id>, <&battery_state>, <&battery_cycles>;
+        nvmem-cell-names = "battery-id", "model-state", "cycle-count";
+
+        model-lsn {
+          maxim,battery-id = <3>;
+          maxim,fg-model = /bits/ 16 <
+            0xa500 0xb750 0xb840 0xb9a0 0xbbe0 0xbcb0 0xbe30 0xbfb0
+            0xc0e0 0xc3f0 0xc760 0xca40 0xcd20 0xd160 0xd500 0xdc40
+            0x0120 0x12a0 0x0e80 0x0ef0 0x1450 0x1ae0 0x12f0 0x10f0
+            0x0a10 0x0790 0x07e0 0x0800 0x0680 0x0700 0x0660 0x0660
+            0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+            0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+          >;
+          maxim,fg-params = /bits/ 16 <
+            0xf060 0x0839 0x260e 0x4217 0x0090 0x5f00 0x0921 0x08d6
+            0x0c80 0x0092 0x0921 0xa561 0x2d00 0x1400 0x0780 0x0680
+            0x0760 0x0c02 0x05a0 0xed51 0x1eba 0x0014 0x3870 0x0000
+            0x2241 0xc623 0x2d00
+          >;
+        };
       };
     };
