@@ -9,6 +9,7 @@
 // This driver is based on max17040_battery.c
 
 #include <linux/acpi.h>
+#include <linux/crc8.h>
 #include <linux/devm-helpers.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -23,6 +24,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
+#include <linux/unaligned.h>
 
 /* Status register bits */
 #define STATUS_POR_BIT         (1 << 1)
@@ -46,6 +48,22 @@
 #define MAX77759_MODEL_WORDS	48
 #define MAX77759_CGAIN_DEFAULT	0x0400
 #define MAX77759_LOAD_RETRIES	3
+
+/*
+ * Model state that Google's Android driver saves in the battery pack EEPROM:
+ * RComp0, TempCo, FullCapRep, Cycles, FullCapNom, QResidual00..30,
+ * CV_MixCap and CV_HalfTime as little-endian words, then a CRC-8.
+ */
+#define MAX77759_STATE_WORDS	11
+#define MAX77759_STATE_LEN	(MAX77759_STATE_WORDS * 2 + 1)
+#define MAX77759_STATE_CRC_POLY	0x07
+#define MAX77759_CAP_MAX_RATIO	110	/* % of DesignCap */
+
+/* Cycle count saved by the same driver, in units of 2 % of a cycle */
+#define MAX77759_CYCLES_WRAPPED	BIT(15)
+#define MAX77759_CYCLES_WRAP	655	/* the Cycles register wraps here */
+
+DECLARE_CRC8_TABLE(max77759_crc8_table);
 
 #define VFSOC0_LOCK		0x0000
 #define VFSOC0_UNLOCK		0x0080
@@ -117,6 +135,7 @@ struct max77759_model_params {
 struct max77759_model {
 	u16 table[MAX77759_MODEL_WORDS];
 	struct max77759_model_params params;
+	u16 saved_cycles;
 };
 
 struct max17042_chip {
@@ -126,6 +145,7 @@ struct max17042_chip {
 	enum max170xx_chip_type chip_type;
 	struct max17042_config_data *config_data;
 	struct max77759_model *model;
+	unsigned int cycles_offset;
 	struct delayed_work work;
 	int    irq;
 	int    task_period;
@@ -346,7 +366,7 @@ static int max17042_get_property(struct power_supply *psy,
 
 		/* The MAX77759 counts in steps of 1 % of a cycle */
 		if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX77759)
-			data = DIV_ROUND_CLOSEST(data, 100);
+			data = DIV_ROUND_CLOSEST(data, 100) + chip->cycles_offset;
 
 		val->intval = data;
 		break;
@@ -1325,6 +1345,103 @@ static int max77759_write_model_params(struct max17042_chip *chip)
 }
 
 /*
+ * Android saves what the gauge learned about the pack in its EEPROM. When
+ * that state is there and sound, load it with the model instead of the
+ * model's defaults, so capacity and age are right from the first boot.
+ * Nothing is written back.
+ */
+static void max77759_restore_state(struct max17042_chip *chip)
+{
+	struct max77759_model_params *p = &chip->model->params;
+	unsigned int max_cap = p->designcap * MAX77759_CAP_MAX_RATIO / 100;
+	struct device *dev = chip->dev;
+	u16 w[MAX77759_STATE_WORDS];
+	struct nvmem_cell *cell;
+	size_t len;
+	u8 *buf;
+	int i;
+
+	cell = nvmem_cell_get(dev, "model-state");
+	if (IS_ERR(cell))
+		return;
+	buf = nvmem_cell_read(cell, &len);
+	nvmem_cell_put(cell);
+	if (IS_ERR(buf))
+		return;
+
+	if (len != MAX77759_STATE_LEN || !memchr_inv(buf, 0xff, len))
+		goto out;
+
+	if (crc8(max77759_crc8_table, buf, len - 1, CRC8_INIT_VALUE) !=
+	    buf[len - 1]) {
+		dev_warn(dev, "saved model state: bad CRC, not used\n");
+		goto out;
+	}
+
+	for (i = 0; i < MAX77759_STATE_WORDS; i++)
+		w[i] = get_unaligned_le16(&buf[i * 2]);
+
+	/* rcomp0 tempco fullcaprep cycles fullcapnom qr00 qr10 qr20 qr30 */
+	if (w[0] == 0xff || w[1] == 0xffff || !w[2] || !w[4] ||
+	    w[2] > max_cap || w[4] > max_cap ||
+	    (w[5] == 0xffff && w[6] == 0xffff && w[7] == 0xffff &&
+	     w[8] == 0xffff)) {
+		dev_warn(dev, "saved model state out of range, not used\n");
+		goto out;
+	}
+
+	p->rcomp0 = w[0];
+	p->tempco = w[1];
+	p->fullcaprep = w[2];
+	p->fullcapnom = w[4];
+	p->qrtable00 = w[5];
+	p->qrtable10 = w[6];
+	p->qrtable20 = w[7];
+	p->qrtable30 = w[8];
+
+	/* dQAcc goes with FullCapNom, as dPAcc stays at the model's value */
+	if (p->taskperiod == 0x2d00 && p->dpacc == 0x3200)
+		p->dqacc = p->fullcapnom >> 2;
+	else if (p->taskperiod == 0x2d00 && p->dpacc == 0x0c80)
+		p->dqacc = p->fullcapnom >> 4;
+
+	dev_info(dev, "restoring saved model state: FullCapRep %#x FullCapNom %#x\n",
+		 p->fullcaprep, p->fullcapnom);
+out:
+	kfree(buf);
+}
+
+/*
+ * The Cycles register wraps at 655.35 cycles. Android keeps half the count
+ * in the pack EEPROM, with bit 15 set once it has wrapped.
+ */
+static void max77759_read_cycles(struct max17042_chip *chip)
+{
+	struct nvmem_cell *cell;
+	size_t len;
+	u16 saved;
+	u8 *buf;
+
+	cell = nvmem_cell_get(chip->dev, "cycle-count");
+	if (IS_ERR(cell))
+		return;
+	buf = nvmem_cell_read(cell, &len);
+	nvmem_cell_put(cell);
+	if (IS_ERR(buf))
+		return;
+
+	if (len == 2) {
+		saved = get_unaligned_le16(buf);
+		if (saved != 0xffff) {
+			if (saved & MAX77759_CYCLES_WRAPPED)
+				chip->cycles_offset = MAX77759_CYCLES_WRAP;
+			chip->model->saved_cycles = (saved & ~MAX77759_CYCLES_WRAPPED) << 1;
+		}
+	}
+	kfree(buf);
+}
+
+/*
  * Load a custom battery model into a MAX77759 fuel gauge after it lost power,
  * following the sequence of Maxim's model loading guide as used by Google's
  * max_m5 driver.
@@ -1475,6 +1592,8 @@ static int max77759_parse_model(struct max17042_chip *chip)
 
 		dev_dbg(dev, "battery id %u: using model %pOFn\n", id, child);
 		chip->model = model;
+		crc8_populate_msb(max77759_crc8_table, MAX77759_STATE_CRC_POLY);
+		max77759_read_cycles(chip);
 		return 0;
 	}
 
@@ -1807,11 +1926,15 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 			return dev_err_probe(dev, ret, "failed to read status\n");
 
 		if (val & STATUS_POR_BIT) {
+			max77759_restore_state(chip);
 			ret = max77759_load_model(chip);
 			if (ret) {
 				dev_err(dev, "failed to load battery model: %d\n",
 					ret);
 			} else {
+				if (chip->model->saved_cycles)
+					regmap_write(chip->regmap, MAX17042_Cycles,
+						     chip->model->saved_cycles);
 				regmap_clear_bits(chip->regmap, MAX17042_STATUS,
 						  STATUS_POR_BIT);
 				dev_info(dev, "loaded battery model\n");
