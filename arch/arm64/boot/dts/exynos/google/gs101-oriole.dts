@@ -273,14 +273,24 @@
 };
 
 &csis {
-	phys = <&csis_phy 4>;
-	phy-names = "link4";
+	phys = <&csis_phy 1>, <&csis_phy 4>;
+	phy-names = "link1", "link4";
 	memory-region = <&camera_pool>;
 	status = "okay";
 
 	ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		/* Rear ultra-wide camera */
+		port@1 {
+			reg = <1>;
+
+			csis_link1_in: endpoint {
+				remote-endpoint = <&imx386_out>;
+				data-lanes = <1 2>;
+			};
+		};
 
 		/* Front camera */
 		port@4 {
@@ -352,6 +362,35 @@
 	};
 };
 
+&hsi2c_3 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* Rear ultra-wide camera */
+	camera@1a {
+		compatible = "sony,imx386";
+		reg = <0x1a>;
+		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK0>;
+		pinctrl-0 = <&sensor_mclk1_fn>;
+		pinctrl-names = "default";
+		reset-gpios = <&gpp6 3 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&cam_ldo2>;
+		dvdd-supply = <&cam_ldo5>;
+		dovdd-supply = <&cam_ldo7>;
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			imx386_out: endpoint {
+				remote-endpoint = <&csis_link1_in>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <378880000>;
+			};
+		};
+	};
+};
+
 &hsi2c_7 {
 	status = "okay";
 
@@ -365,11 +404,27 @@
 		dlg,pu-gpios = <&s2mpg11_pmic 4 GPIO_ACTIVE_HIGH>;
 
 		regulators {
+			/*
+			 * Rear ultra-wide camera analog and core. The stock
+			 * software leaves both at the PMIC's default voltages.
+			 */
+			cam_ldo2: ldo2 {
+				regulator-name = "cam_ldo2";
+				regulator-min-microvolt = <3050000>;
+				regulator-max-microvolt = <3050000>;
+			};
+
 			/* Front camera analog */
 			cam_ldo3: ldo3 {
 				regulator-name = "cam_ldo3";
 				regulator-min-microvolt = <2800000>;
 				regulator-max-microvolt = <2800000>;
+			};
+
+			cam_ldo5: ldo5 {
+				regulator-name = "cam_ldo5";
+				regulator-min-microvolt = <1150000>;
+				regulator-max-microvolt = <1150000>;
 			};
 
 			/* Front camera core */
@@ -744,6 +799,12 @@
 };
 
 &usi2 {
+	samsung,mode = <USI_MODE_I2C>;
+
+	status = "okay";
+};
+
+&usi3 {
 	samsung,mode = <USI_MODE_I2C>;
 
 	status = "okay";

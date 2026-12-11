@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/sony,imx386.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sony IMX386 Sensor
+
+maintainers:
+  - Noswad <64293615+TheNoswad@users.noreply.github.com>
+
+description:
+  The IMX386 is a 4032x3024 raw Bayer image sensor with a two-lane MIPI CSI-2
+  D-PHY output, found for example as the ultra-wide rear camera of the
+  Pixel 6.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: sony,imx386
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    description: External clock (INCK), 24 MHz or 24.576 MHz.
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog power supply.
+
+  dvdd-supply:
+    description: Digital core power supply.
+
+  dovdd-supply:
+    description: Interface power supply.
+
+  reset-gpios:
+    description: Reset GPIO (XCLR, active low).
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml
+        unevaluatedProperties: false
+
+        properties:
+          data-lanes:
+            items:
+              - const: 1
+              - const: 2
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+    required:
+      - endpoint
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - avdd-supply
+  - dvdd-supply
+  - dovdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@1a {
+            compatible = "sony,imx386";
+            reg = <0x1a>;
+
+            clocks = <&cam_mclk1>;
+            reset-gpios = <&gpp6 3 GPIO_ACTIVE_LOW>;
+
+            avdd-supply = <&cam_ldo2>;
+            dvdd-supply = <&cam_ldo5>;
+            dovdd-supply = <&cam_ldo7>;
+
+            orientation = <1>;
+            rotation = <270>;
+
+            port {
+                endpoint {
+                    data-lanes = <1 2>;
+                    link-frequencies = /bits/ 64 <378880000>;
+                    remote-endpoint = <&csis_link1_in>;
+                };
+            };
+        };
+    };
+...
