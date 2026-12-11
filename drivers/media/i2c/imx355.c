@@ -973,10 +973,27 @@ static const struct v4l2_subdev_pad_ops imx355_pad_ops = {
 	.get_selection = imx355_get_selection,
 };
 
+/*
+ * Every mode starts the frame with one line of embedded data, sent on the
+ * same virtual channel as the image. A receiver that cannot separate it
+ * by data type has to skip it.
+ */
+static int imx355_g_skip_top_lines(struct v4l2_subdev *sd, u32 *lines)
+{
+	*lines = 1;
+
+	return 0;
+}
+
+static const struct v4l2_subdev_sensor_ops imx355_sensor_ops = {
+	.g_skip_top_lines = imx355_g_skip_top_lines,
+};
+
 static const struct v4l2_subdev_ops imx355_subdev_ops = {
 	.core = &imx355_subdev_core_ops,
 	.video = &imx355_video_ops,
 	.pad = &imx355_pad_ops,
+	.sensor = &imx355_sensor_ops,
 };
 
 static const struct media_entity_operations imx355_subdev_entity_ops = {

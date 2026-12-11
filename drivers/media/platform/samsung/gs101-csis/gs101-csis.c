@@ -17,6 +17,12 @@
  * programmed slot, and the frame-end interrupt hands back the slot that has
  * just completed and refills it with the next buffer (or a scratch frame
  * when userspace holds none), with a whole frame time to do so.
+ *
+ * The link passes every line on its virtual channel, whatever its data
+ * type, so lines a sensor sends before the image (embedded data) land in
+ * the buffer ahead of it. The sensor reports how many through
+ * g_skip_top_lines; each buffer has room for them, and its data_offset
+ * points past them to the image.
  */
 
 #include <linux/bitfield.h>
@@ -145,6 +151,7 @@
 #define GS101_CSIS_MAX_HEIGHT		8192
 #define GS101_CSIS_DEF_WIDTH		1920
 #define GS101_CSIS_DEF_HEIGHT		1080
+#define GS101_CSIS_MAX_SKIP_LINES	16
 
 struct gs101_csis_format {
 	u32 code;
@@ -181,7 +188,8 @@ struct gs101_csis_link {
 	struct media_pipeline pipe;
 	struct vb2_queue queue;
 	struct mutex lock;		/* serialises the video node */
-	struct v4l2_pix_format pix;
+	struct v4l2_pix_format_mplane pix;
+	u32 skip_lines;			/* lines before the image, from the sensor */
 
 	spinlock_t buf_lock;		/* protects the members below */
 	struct list_head buf_list;
@@ -319,9 +327,9 @@ static int gs101_csis_wdma_setup(struct gs101_csis_link *link)
 	writel(FIELD_PREP(WDMA_CH_FMT_DATAFORMAT,
 			  WDMA_FMT_U10BIT_UNPACK_MSB_ZERO), ctx + WDMA_CH_FMT);
 	writel(FIELD_PREP(WDMA_CH_RESOL_H, link->pix.width) |
-	       FIELD_PREP(WDMA_CH_RESOL_V, link->pix.height),
+	       FIELD_PREP(WDMA_CH_RESOL_V, link->pix.height + link->skip_lines),
 	       ctx + WDMA_CH_RESOL);
-	writel(link->pix.bytesperline, ctx + WDMA_CH_STRIDE);
+	writel(link->pix.plane_fmt[0].bytesperline, ctx + WDMA_CH_STRIDE);
 
 	gs101_csis_wdma_set_slot(link, 0, gs101_csis_buf_addr(link, link->slot_buf[0]));
 	gs101_csis_wdma_set_slot(link, 1, gs101_csis_buf_addr(link, link->slot_buf[1]));
@@ -387,7 +395,7 @@ static void gs101_csis_link_start(struct gs101_csis_link *link,
 		       FIELD_PREP(CSIS_ISP_CONFIG_PIXEL_MODE, CSIS_PIXEL_MODE_QUAD) |
 		       FIELD_PREP(CSIS_ISP_CONFIG_DATAFORMAT, GS101_CSIS_DT_RAW10));
 	writel(FIELD_PREP(CSIS_ISP_RESOL_H, fmt->width) |
-	       FIELD_PREP(CSIS_ISP_RESOL_V, fmt->height),
+	       FIELD_PREP(CSIS_ISP_RESOL_V, fmt->height + link->skip_lines),
 	       regs + CSIS_ISP_RESOL_CH0);
 
 	writel(CSIS_UPD_SDW_ALL, regs + CSIS_UPD_SDW);
@@ -495,6 +503,13 @@ static irqreturn_t gs101_csis_irq(int irq, void *data)
 	spin_unlock(&csis->active_lock);
 
 	if (done) {
+		struct vb2_plane *plane = &done->vb.vb2_buf.planes[0];
+
+		/* vb2 clears data_offset at every queueing. */
+		plane->data_offset = link->skip_lines *
+				     link->pix.plane_fmt[0].bytesperline;
+		vb2_set_plane_payload(&done->vb.vb2_buf, 0,
+				      link->pix.plane_fmt[0].sizeimage);
 		done->vb.vb2_buf.timestamp = ktime_get_ns();
 		done->vb.sequence = link->sequence++;
 		done->vb.field = V4L2_FIELD_NONE;
@@ -682,8 +697,10 @@ static const struct media_entity_operations gs101_csis_entity_ops = {
 
 /* ---------------- video node ---------------- */
 
-static void gs101_csis_fill_pix(struct v4l2_pix_format *pix)
+static void gs101_csis_fill_pix(struct gs101_csis_link *link,
+				struct v4l2_pix_format_mplane *pix)
 {
+	struct v4l2_plane_pix_format *plane = &pix->plane_fmt[0];
 	unsigned int min_bpl;
 
 	if (!gs101_csis_find_fourcc(pix->pixelformat))
@@ -697,14 +714,20 @@ static void gs101_csis_fill_pix(struct v4l2_pix_format *pix)
 	pix->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
 	pix->quantization = V4L2_QUANTIZATION_DEFAULT;
 	pix->xfer_func = V4L2_XFER_FUNC_NONE;
+	pix->flags = 0;
+	pix->num_planes = 1;
+	memset(pix->reserved, 0, sizeof(pix->reserved));
 
 	/*
 	 * 16 bits per pixel. A 64-byte multiple lets the GPU import the
-	 * buffers; a larger stride from the caller is kept.
+	 * buffers; a larger stride from the caller is kept. The lines the
+	 * sensor sends before the image are in the plane too.
 	 */
 	min_bpl = ALIGN(pix->width * 2, 64);
-	pix->bytesperline = ALIGN(max(pix->bytesperline, min_bpl), 64);
-	pix->sizeimage = pix->bytesperline * pix->height;
+	plane->bytesperline = ALIGN(max(plane->bytesperline, min_bpl), 64);
+	plane->sizeimage = plane->bytesperline *
+			   (pix->height + link->skip_lines);
+	memset(plane->reserved, 0, sizeof(plane->reserved));
 }
 
 static int gs101_csis_querycap(struct file *file, void *priv,
@@ -755,7 +778,7 @@ static int gs101_csis_g_fmt(struct file *file, void *priv,
 {
 	struct gs101_csis_link *link = video_drvdata(file);
 
-	f->fmt.pix = link->pix;
+	f->fmt.pix_mp = link->pix;
 
 	return 0;
 }
@@ -763,7 +786,9 @@ static int gs101_csis_g_fmt(struct file *file, void *priv,
 static int gs101_csis_try_fmt(struct file *file, void *priv,
 			      struct v4l2_format *f)
 {
-	gs101_csis_fill_pix(&f->fmt.pix);
+	struct gs101_csis_link *link = video_drvdata(file);
+
+	gs101_csis_fill_pix(link, &f->fmt.pix_mp);
 
 	return 0;
 }
@@ -776,8 +801,8 @@ static int gs101_csis_s_fmt(struct file *file, void *priv,
 	if (vb2_is_busy(&link->queue))
 		return -EBUSY;
 
-	gs101_csis_fill_pix(&f->fmt.pix);
-	link->pix = f->fmt.pix;
+	gs101_csis_fill_pix(link, &f->fmt.pix_mp);
+	link->pix = f->fmt.pix_mp;
 
 	return 0;
 }
@@ -786,9 +811,9 @@ static const struct v4l2_ioctl_ops gs101_csis_ioctl_ops = {
 	.vidioc_querycap = gs101_csis_querycap,
 	.vidioc_enum_fmt_vid_cap = gs101_csis_enum_fmt,
 	.vidioc_enum_framesizes = gs101_csis_enum_framesizes,
-	.vidioc_g_fmt_vid_cap = gs101_csis_g_fmt,
-	.vidioc_try_fmt_vid_cap = gs101_csis_try_fmt,
-	.vidioc_s_fmt_vid_cap = gs101_csis_s_fmt,
+	.vidioc_g_fmt_vid_cap_mplane = gs101_csis_g_fmt,
+	.vidioc_try_fmt_vid_cap_mplane = gs101_csis_try_fmt,
+	.vidioc_s_fmt_vid_cap_mplane = gs101_csis_s_fmt,
 	.vidioc_reqbufs = vb2_ioctl_reqbufs,
 	.vidioc_querybuf = vb2_ioctl_querybuf,
 	.vidioc_create_bufs = vb2_ioctl_create_bufs,
@@ -852,11 +877,13 @@ static int gs101_csis_queue_setup(struct vb2_queue *q,
 {
 	struct gs101_csis_link *link = vb2_get_drv_priv(q);
 
+	unsigned int size = link->pix.plane_fmt[0].sizeimage;
+
 	if (*num_planes)
-		return sizes[0] < link->pix.sizeimage ? -EINVAL : 0;
+		return *num_planes != 1 || sizes[0] < size ? -EINVAL : 0;
 
 	*num_planes = 1;
-	sizes[0] = link->pix.sizeimage;
+	sizes[0] = size;
 
 	return 0;
 }
@@ -865,9 +892,11 @@ static int gs101_csis_buf_prepare(struct vb2_buffer *vb)
 {
 	struct gs101_csis_link *link = vb2_get_drv_priv(vb->vb2_queue);
 
-	if (vb2_plane_size(vb, 0) < link->pix.sizeimage)
+	unsigned int size = link->pix.plane_fmt[0].sizeimage;
+
+	if (vb2_plane_size(vb, 0) < size)
 		return -EINVAL;
-	vb2_set_plane_payload(vb, 0, link->pix.sizeimage);
+	vb2_set_plane_payload(vb, 0, size);
 
 	return 0;
 }
@@ -936,7 +965,7 @@ static int gs101_csis_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret)
 		goto err_inactive;
 
-	link->scratch_size = link->pix.sizeimage;
+	link->scratch_size = link->pix.plane_fmt[0].sizeimage;
 	link->scratch = dma_alloc_coherent(csis->dev, link->scratch_size,
 					   &link->scratch_addr, GFP_KERNEL);
 	if (!link->scratch) {
@@ -1046,7 +1075,7 @@ static int gs101_csis_link_init(struct gs101_csis *csis,
 
 	link->pix.width = GS101_CSIS_DEF_WIDTH;
 	link->pix.height = GS101_CSIS_DEF_HEIGHT;
-	gs101_csis_fill_pix(&link->pix);
+	gs101_csis_fill_pix(link, &link->pix);
 
 	v4l2_subdev_init(sd, &gs101_csis_subdev_ops);
 	sd->internal_ops = &gs101_csis_internal_ops;
@@ -1073,7 +1102,7 @@ static int gs101_csis_link_init(struct gs101_csis *csis,
 	if (ret)
 		goto err_subdev;
 
-	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	q->io_modes = VB2_MMAP | VB2_DMABUF;
 	q->drv_priv = link;
 	q->buf_struct_size = sizeof(struct gs101_csis_buffer);
@@ -1096,7 +1125,7 @@ static int gs101_csis_link_init(struct gs101_csis *csis,
 	vdev->queue = q;
 	vdev->lock = &link->lock;
 	vdev->vfl_dir = VFL_DIR_RX;
-	vdev->device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING |
+	vdev->device_caps = V4L2_CAP_VIDEO_CAPTURE_MPLANE | V4L2_CAP_STREAMING |
 			    V4L2_CAP_IO_MC;
 	vdev->entity.ops = &gs101_csis_vdev_entity_ops;
 	video_set_drvdata(vdev, link);
@@ -1133,6 +1162,19 @@ static int gs101_csis_notify_bound(struct v4l2_async_notifier *notifier,
 {
 	struct gs101_csis_asd *asd = container_of(asc, struct gs101_csis_asd, asc);
 	struct gs101_csis_link *link = asd->link;
+	u32 lines = 0;
+	int ret;
+
+	ret = v4l2_subdev_call(sd, sensor, g_skip_top_lines, &lines);
+	if (ret && ret != -ENOIOCTLCMD)
+		return ret;
+	if (lines > GS101_CSIS_MAX_SKIP_LINES) {
+		dev_err(link->csis->dev, "link%u: %s skips %u lines\n",
+			link->index, sd->name, lines);
+		return -EINVAL;
+	}
+	link->skip_lines = ret ? 0 : lines;
+	gs101_csis_fill_pix(link, &link->pix);
 
 	return v4l2_create_fwnode_links_to_pad(sd, &link->pads[GS101_CSIS_PAD_SINK],
 					       MEDIA_LNK_FL_ENABLED |
