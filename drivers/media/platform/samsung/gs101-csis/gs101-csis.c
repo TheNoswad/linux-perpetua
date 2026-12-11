@@ -394,8 +394,12 @@ static void gs101_csis_link_start(struct gs101_csis_link *link,
 		       FIELD_PREP(CSIS_ISP_CONFIG_VC, 0) |
 		       FIELD_PREP(CSIS_ISP_CONFIG_PIXEL_MODE, CSIS_PIXEL_MODE_QUAD) |
 		       FIELD_PREP(CSIS_ISP_CONFIG_DATAFORMAT, GS101_CSIS_DT_RAW10));
+	/*
+	 * The link passes the lines ahead of the image but counts only the
+	 * image lines: with them included it flags a height mismatch.
+	 */
 	writel(FIELD_PREP(CSIS_ISP_RESOL_H, fmt->width) |
-	       FIELD_PREP(CSIS_ISP_RESOL_V, fmt->height + link->skip_lines),
+	       FIELD_PREP(CSIS_ISP_RESOL_V, fmt->height),
 	       regs + CSIS_ISP_RESOL_CH0);
 
 	writel(CSIS_UPD_SDW_ALL, regs + CSIS_UPD_SDW);
