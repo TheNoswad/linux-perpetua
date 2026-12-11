@@ -53,10 +53,10 @@
 #define IMX386_EXPOSURE_DEFAULT		0x0436
 #define IMX386_EXPOSURE_OFFSET		10
 
-/* Analog gain control: gain = 1024 / (1024 - code) */
+/* Analog gain control: gain = 512 / (512 - code), 9 bits, up to 16x */
 #define IMX386_REG_ANALOG_GAIN		CCI_REG16(0x0204)
 #define IMX386_ANA_GAIN_MIN		0
-#define IMX386_ANA_GAIN_MAX		960
+#define IMX386_ANA_GAIN_MAX		480
 #define IMX386_ANA_GAIN_STEP		1
 #define IMX386_ANA_GAIN_DEFAULT		0
 
