@@ -104,8 +104,11 @@ static int charger_input_valid(struct max77759_charger *chg)
 	if (ret)
 		return ret;
 
-	return (val & MAX77759_CHGR_REG_CHG_INT_CHG) &&
-		(val & MAX77759_CHGR_REG_CHG_INT_CHGIN);
+	/*
+	 * Only the input: CHG_OK clears once charging is done, while the
+	 * charger still runs the system from it.
+	 */
+	return !!(val & MAX77759_CHGR_REG_CHG_INT_CHGIN);
 }
 
 static int get_online(struct max77759_charger *chg)
