@@ -120,6 +120,16 @@ to the kernel, and the bootloader passes that one.
                        [--append-cmdline WORDS] [--evidence DIR] [EVIDENCE].
 
 
+  qcom-lk-appended  Qualcomm's LK of 32-bit devices: an Android version 0
+                boot image with a zImage, the device tree appended to it,
+                and a ramdisk. LK picks the appended tree by its
+                qcom,msm-id and replaces its /chosen/bootargs with the
+                header command line, so the command line written is the
+                tree's /chosen/bootargs. Keeps the template's header,
+                addresses and page size, and leaves out its QCDT.
+                Usage: TEMPLATE ZIMAGE DTB RAMDISK OUTPUT [EVIDENCE].
+
+
   mediatek-lk   MediaTek's LK bootloader with Android 13 and later: a
                 version 4 boot image with only the kernel, as legacy LZ4.
                 It writes from the device's own working image, keeping its

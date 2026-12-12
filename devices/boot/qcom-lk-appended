@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Pack an Android v0 boot image for Qualcomm's LK with a 32-bit zImage.
+
+Usage: qcom-lk-appended TEMPLATE ZIMAGE DTB RAMDISK OUTPUT [EVIDENCE]
+TEMPLATE is the device's stock boot image. The kernel is ZIMAGE with
+DTB appended; LK picks that tree by its qcom,msm-id and passes it. LK
+replaces /chosen/bootargs with the header command line, so the command
+line is the DTB's /chosen/bootargs. Keeps the template's header, addresses
+and page size; its QCDT is not written. RAMDISK is a gzip newc initramfs.
+
+Such LK places the kernel, tree and ramdisk where it was built to, whatever
+an image's header says; the stock image's header has those addresses. A
+zImage loaded below its decompressed kernel first copies itself past the
+kernel's end (arch/arm/boot/compressed/head.S), so the decompressed kernel
+and that copy must both end below the tree, or the kernel overwrites the
+tree before it reads it and stops without a word. The image is refused then.
+
+LK writes /memory, /chosen and its IDME items (/idme/*) into the tree in
+place and stops on an assertion when the tree has no room for them; vendor
+trees carry that room (dtc -p). The appended tree gets TREE_SLACK of free
+space at its end for it.
+No device access. OUTPUT must not exist.
+"""
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+
+HEADER = struct.Struct("<8s10I16s512s32s1024s")
+# Free space for what LK adds to the tree; the recovery image that this
+# LK boots on thor carries 2 KiB.
+TREE_SLACK = 4096
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def with_slack(dtb):
+    """DTB with TREE_SLACK of free space at its end, as dtc -p writes it."""
+    total = struct.unpack_from(">I", dtb, 4)[0]
+    assert total == len(dtb), "not one complete DTB"
+    padded = bytearray(dtb + bytes(TREE_SLACK))
+    struct.pack_into(">I", padded, 4, len(padded))
+    return bytes(padded)
+
+
+def decompressed(kernel):
+    """TEXT_OFFSET, decompressed size and BSS size, from the zImage's own
+    table (arch/arm/boot/compressed/vmlinux.lds.S)."""
+    assert struct.unpack_from("<I", kernel, 0x34)[0] == 0x45454545, "zImage has no table"
+    table = struct.unpack_from("<I", kernel, 0x38)[0]
+    count, magic, size_at, bss, text_offset = struct.unpack_from("<5I", kernel, table)
+    assert count >= 4 and magic == 0x5a534c4b, "zImage table is not KLSZ"
+    return text_offset, struct.unpack_from("<I", kernel, size_at)[0], bss
+
+
+def fdt_property(dtb, path, name):
+    """The value of property NAME of node PATH in a flattened tree."""
+    magic, total, off_struct, off_strings = struct.unpack_from(">4I", dtb)
+    assert magic == 0xd00dfeed and total == len(dtb), "not one complete DTB"
+    want, nodes, pos = [p for p in path.split("/") if p], [], off_struct
+    while True:
+        token = struct.unpack_from(">I", dtb, pos)[0]
+        pos += 4
+        if token == 1:
+            end = dtb.index(b"\0", pos)
+            nodes.append(dtb[pos:end].decode().split("@")[0] if nodes or end > pos else "")
+            pos = (end + 4) & ~3
+        elif token == 2:
+            nodes.pop()
+        elif token == 3:
+            size, nameoff = struct.unpack_from(">II", dtb, pos)
+            pos += 8
+            start = off_strings + nameoff
+            prop = dtb[start:dtb.index(b"\0", start)].decode()
+            if nodes[1:] == want and prop == name:
+                return dtb[pos:pos + size]
+            pos = (pos + size + 3) & ~3
+        elif token == 9:
+            return None
+
+
+def main():
+    if len(sys.argv) not in (6, 7):
+        sys.exit(__doc__)
+    template, zimage, dtb_path, ramdisk, output = map(Path, sys.argv[1:6])
+    evidence = Path(sys.argv[6]) if len(sys.argv) == 7 else None
+    assert not output.exists(), "refusing to replace an existing image"
+    stock = template.read_bytes()
+    fields = list(HEADER.unpack_from(stock))
+    assert fields[0] == b"ANDROID!", "not an Android boot image"
+    page = fields[8]
+    assert page in (2048, 4096), "unexpected page size"
+    assert fields[5] == 0, "second payload unsupported"
+    kernel = zimage.read_bytes()
+    assert struct.unpack_from("<I", kernel, 0x24)[0] == 0x016f2818, "not an ARM zImage"
+    dtb = with_slack(dtb_path.read_bytes())
+    assert fdt_property(dtb, "/", "qcom,msm-id"), "LK needs qcom,msm-id to pick the tree"
+    bootargs = fdt_property(dtb, "/chosen", "bootargs")
+    assert bootargs and bootargs.endswith(b"\0"), "the DTB has no /chosen/bootargs"
+    cmdline = bootargs[:-1]
+    assert len(cmdline) < 512, "bootargs longer than the header command line"
+    initrd = ramdisk.read_bytes()
+    assert gzip.decompress(initrd)[:6] in (b"070701", b"070702"), "ramdisk is not gzip newc"
+
+    payload = kernel + dtb
+    load, initrd_at, tags = fields[2], fields[4], fields[7]
+    text_offset, size, bss = decompressed(kernel)
+    # Where the decompressor puts the kernel, as AUTO_ZRELADDR computes it.
+    final = (load & 0xf8000000) + text_offset
+    kernel_end = final + size + bss
+    # The copy of the decompressor: the zImage, its BSS, stack and 64 KiB
+    # heap; 128 KiB covers those and the copy's alignment.
+    copy_end = final + size + len(kernel) + 128 * 1024 if load < kernel_end else load
+    layout = dict(kernel_end=hex(kernel_end), decompressor_end=hex(copy_end),
+                  tags_addr=hex(tags), ramdisk_addr=hex(initrd_at))
+    assert max(kernel_end, copy_end) <= tags, \
+        f"the kernel would overwrite the tree at {tags:#x}: {layout}"
+    # LK grows the tree when it fills in /memory and /chosen.
+    assert tags + len(dtb) + 64 * 1024 <= initrd_at or initrd_at + len(initrd) <= tags, \
+        "the tree and the ramdisk overlap"
+    fields[1], fields[3], fields[9] = len(payload), len(initrd), 0  # no QCDT
+    fields[12] = cmdline
+    ident = hashlib.sha1()
+    for data in (payload, initrd, b""):
+        ident.update(data)
+        ident.update(struct.pack("<I", len(data)))
+    fields[13] = ident.digest()
+    header = HEADER.pack(*fields)
+    header += bytes(page - len(header))
+    packed = header + payload + bytes(-len(payload) % page)
+    packed += initrd + bytes(-len(initrd) % page)
+    assert len(packed) <= len(stock), "image exceeds boot partition"
+    output.write_bytes(packed)
+
+    generated = output.read_bytes()
+    check = HEADER.unpack_from(generated)
+    assert generated[page:page + check[1]] == payload
+    start = page + (check[1] + page - 1) // page * page
+    assert generated[start:start + check[3]] == initrd
+    assert check[12].rstrip(b"\0") == cmdline
+    # Apart from sizes, the QCDT size, command line and ID, every header
+    # byte the bootloader reads is the template's.
+    restored = bytearray(generated[:HEADER.size])
+    for begin, end in ((8, 12), (16, 20), (40, 44), (64, 608)):
+        restored[begin:end] = stock[begin:end]
+    assert bytes(restored) == stock[:HEADER.size]
+    record = dict(bytes=len(generated), sha256=sha(generated),
+                  template_sha256=sha(stock), zimage_sha256=sha(kernel),
+                  dtb_sha256=sha(dtb), ramdisk_sha256=sha(initrd),
+                  cmdline=cmdline.decode(), header_version=0, page_size=page,
+                  kernel_end=layout["kernel_end"], decompressor_end=layout["decompressor_end"],
+                  tree_headroom=tags - max(kernel_end, copy_end),
+                  partition_bytes=len(stock))
+    if evidence:
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / "boot-format.json").write_text(json.dumps(record, indent=2) + "\n")
+    print(json.dumps(record))
+
+
+if __name__ == "__main__":
+    main()
