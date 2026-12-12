@@ -3,12 +3,14 @@
 #
 # Writes the kernel configuration of DEVICE to OBJDIR/.config: defconfig
 # merged with the mobile, vendor, SoC and device fragments, in that order.
-# Fails when Kconfig drops a value that a fragment asks for, for example
-# because of a missing dependency. --fragments only lists the files merged.
+# A 32-bit device (arch=arm) starts from its vendor's defconfig instead and
+# has no mobile fragment. Fails when Kconfig drops a value that a fragment
+# asks for, for example because of a missing dependency. --fragments only
+# lists the files merged.
 #
 # Usage: devices/config [--fragments] DEVICE [OBJDIR]
-# Run it from the top of the source tree, with the ARCH=arm64 and LLVM or
-# CROSS_COMPILE of the build.
+# Run it from the top of the source tree, with the ARCH (the device's arch,
+# arm64 unless it says otherwise) and LLVM or CROSS_COMPILE of the build.
 set -eu
 
 list=
@@ -22,17 +24,34 @@ if [ ! -f "devices/$device/device" ]; then
 	echo "devices/config: unknown device $device" >&2
 	exit 1
 fi
-vendor= soc=
+vendor= soc= arch=arm64
 . "./devices/$device/device"
 
-set -- arch/arm64/configs/defconfig arch/arm64/configs/mobile.config \
-	"arch/arm64/configs/$vendor.config" "arch/arm64/configs/$soc.config" \
-	"devices/$device/kernel.config"
+case $arch in
+arm64)
+	set -- arch/arm64/configs/defconfig arch/arm64/configs/mobile.config \
+		"arch/arm64/configs/$vendor.config" "arch/arm64/configs/$soc.config" \
+		"devices/$device/kernel.config"
+	;;
+arm)
+	set -- "arch/arm/configs/${vendor}_defconfig" "arch/arm/configs/$soc.config" \
+		"devices/$device/kernel.config"
+	;;
+*)
+	echo "devices/config: $device: unknown arch $arch" >&2
+	exit 1
+	;;
+esac
 if [ -n "$list" ]; then
 	printf '%s\n' "$@"
 	exit
 fi
 
+if [ "${ARCH:-$arch}" != "$arch" ]; then
+	echo "devices/config: $device is arch=$arch, not ARCH=$ARCH" >&2
+	exit 1
+fi
+export ARCH="$arch"
 mkdir -p "${objdir:?object directory}"
 scripts/kconfig/merge_config.sh -Q -O "$objdir" "$@" > "$objdir/devices-config.log"
 # defconfig asks for much that the fragments turn off; check the fragments.

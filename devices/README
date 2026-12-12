@@ -17,6 +17,10 @@ devices/<codename>/ describes one device, named by its codename:
                    vendor  the SoC vendor's configuration fragment
                    soc     the SoC's configuration fragment
                    boot    the boot chain, see "Booting" below
+                   arch    arm64, or arm for a 32-bit device; arm64
+                           when not set
+                   dtb     arm only: the device tree, as
+                           CONFIG_BUILTIN_DTB_NAME would name it
   kernel.config  the device's own configuration fragment. It sets
                  CONFIG_BUILTIN_DTB_NAME to the device tree of the device
                  and enables the drivers of its own components.
@@ -47,6 +51,15 @@ components and what its boot userspace needs before the root filesystem.
 devices/config fails when Kconfig drops a value that a fragment asks for,
 so a fragment cannot silently stop working after a rebase.
 
+A 32-bit device (arch=arm) merges, in order:
+
+  arch/arm/configs/<vendor>_defconfig     for example qcom_defconfig
+  arch/arm/configs/<soc>.config           for example msm8974.config
+  devices/<codename>/kernel.config        the device
+
+There is no arm mobile.config: the vendor's defconfig builds only its own
+platforms already.
+
   ARCH=arm64 LLVM=1 devices/config iceland ../build-iceland
   make ARCH=arm64 LLVM=1 O=../build-iceland Image modules
 
@@ -73,7 +86,9 @@ Booting
 
 The bootloader keeps booting its own images. The kernel replaces the
 bootloader's device tree with its built-in one (ARM64_FDT_HANDOFF), and
-devices/boot holds one tool per boot chain that writes the images:
+devices/boot holds one tool per boot chain that writes the images. arm has
+no built-in tree and no handoff: its boot chain appends the device's tree
+to the kernel, and the bootloader passes that one.
 
   android-gki   The GKI layout of Android 13 and later: a boot image with
                 only the kernel and an init_boot image with only the
