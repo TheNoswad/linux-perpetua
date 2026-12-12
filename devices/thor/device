@@ -1,0 +1,8 @@
+# Amazon Kindle Fire HDX 7 (2013, C9R6QM)
+name='Amazon Kindle Fire HDX 7'
+arch=arm
+vendor=qcom
+soc=msm8974
+boot=qcom-lk-appended
+# arm has no built-in device tree: the boot image appends this one.
+dtb=qcom/qcom-apq8074-amazon-thor

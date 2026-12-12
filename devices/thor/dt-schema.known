@@ -1,0 +1,10 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# The bootloader predates qcom,board-id and picks the appended tree by the
+# legacy triplet <chipset platform revision>, as the recovery image it boots
+# has it. The binding describes rows of two; a binding that allows both row
+# lengths can no longer split valid two-entry ids (barbet's) into rows.
+/ (amazon,thor): qcom,msm-id:1: [131072] is too short
+# From qcom-msm8974.dtsi; every MSM8974 board has it.
+l2-cache (cache): Unevaluated properties are not allowed ('qcom,saw' was unexpected)
