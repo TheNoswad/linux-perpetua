@@ -46,6 +46,7 @@ properties:
 
       - items:
           - enum:
+              - amazon,thor
               - qcom,apq8074-dragonboard
           - const: qcom,apq8074
 
@@ -1347,6 +1348,7 @@ allOf:
           contains:
             enum:
               - qcom,apq8026
+              - qcom,apq8074
               - qcom,apq8094
               - qcom,apq8096
               - qcom,msm8917
