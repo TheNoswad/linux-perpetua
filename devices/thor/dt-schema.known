@@ -8,3 +8,8 @@
 / (amazon,thor): qcom,msm-id:1: [131072] is too short
 # From qcom-msm8974.dtsi; every MSM8974 board has it.
 l2-cache (cache): Unevaluated properties are not allowed ('qcom,saw' was unexpected)
+# The HSIC pads have one setting, the mux to hsic_ctl (pinctrl-msm8x74 has it,
+# bit 25 of their control registers), but qcom,tlmm-common.yaml allows a
+# function only on GPIOs and qcom,msm8974-pinctrl.yaml no config on them.
+pinctrl@fd510000 (qcom,msm8974-pinctrl): hsic-default-state: 'oneOf' conditional failed, one must be fixed:
+pinctrl@fd510000 (qcom,msm8974-pinctrl): hsic-init-state: 'oneOf' conditional failed, one must be fixed:
