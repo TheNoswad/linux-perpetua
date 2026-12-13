@@ -250,6 +250,13 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
 	}
 	of_node_put(ulpi_node);
 
+	/*
+	 * A device on HSIC signals connect only if it is powered before the
+	 * link starts: turn its supply (VBUS) on before the controller.
+	 */
+	if (ci->hsic)
+		ci->pdata.flags |= CI_HDRC_TURN_VBUS_EARLY_ON;
+
 	plat_ci = ci_hdrc_add_device(&pdev->dev, pdev->resource,
 				     pdev->num_resources, &ci->pdata);
 	if (IS_ERR(plat_ci)) {
