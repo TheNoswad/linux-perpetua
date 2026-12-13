@@ -1140,6 +1140,19 @@ static int ath6kl_usb_probe(struct usb_interface *interface,
 	else
 		ath6kl_dbg(ATH6KL_DBG_USB, "USB 1.1 Host\n");
 
+	/*
+	 * Unbinding cold resets the target, which then needs a new
+	 * enumeration to answer. Over a cable it drops off the bus and comes
+	 * back, but nothing reports a disconnect over an HSIC link: there
+	 * the old device stays and every request fails with -EPROTO. Reset
+	 * the port so the target always starts from enumeration.
+	 */
+	ret = usb_reset_device(dev);
+	if (ret) {
+		ath6kl_err("Failed to reset the device: %d\n", ret);
+		return ret;
+	}
+
 	ar_usb = ath6kl_usb_create(interface);
 	if (ar_usb == NULL)
 		return -ENOMEM;
