@@ -565,6 +565,10 @@ void ath6kl_scan_complete_evt(struct ath6kl_vif *vif, int status)
 
 	ath6kl_cfg80211_scan_complete_event(vif, aborted);
 
+	if (test_and_clear_bit(PASSIVE_SCANNING, &vif->flags))
+		ath6kl_wmi_scanparams_cmd(ar->wmi, vif->fw_vif_idx,
+					  0, 0, 0, 0, 0, 0, 3, 0, 0, 0);
+
 	if (!ar->usr_bss_filter) {
 		clear_bit(CLEAR_BSSFILTER_ON_BEACON, &vif->flags);
 		ath6kl_wmi_bssfilter_cmd(ar->wmi, vif->fw_vif_idx,

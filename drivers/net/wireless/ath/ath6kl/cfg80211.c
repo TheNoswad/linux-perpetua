@@ -1060,6 +1060,28 @@ static int ath6kl_cfg80211_scan(struct wiphy *wiphy,
 	if (test_bit(CONNECTED, &vif->flags))
 		force_fg_scan = 1;
 
+	/*
+	 * A request without SSIDs asks for a passive scan, but with no probe
+	 * request to send the firmware still listens on most channels for the
+	 * short active dwell time only, where it misses most beacons. Without
+	 * scan control flags it scans passively on every channel: do so, long
+	 * enough to hear a beacon. The firmware also looks for the AP of a
+	 * connect with these parameters: the scan complete event restores the
+	 * defaults.
+	 */
+	if (!request->n_ssids) {
+		ret = ath6kl_wmi_scanparams_cmd(ar->wmi, vif->fw_vif_idx,
+						0, 0, 0, 0,
+						ATH6KL_PASSIVE_DWELL_TIME,
+						ATH6KL_PASSIVE_DWELL_TIME, 3,
+						0, 0, 0);
+		if (ret) {
+			kfree(channels);
+			return ret;
+		}
+		set_bit(PASSIVE_SCANNING, &vif->flags);
+	}
+
 	vif->scan_req = request;
 
 	ret = ath6kl_wmi_beginscan_cmd(ar->wmi, vif->fw_vif_idx,
@@ -1072,6 +1094,9 @@ static int ath6kl_cfg80211_scan(struct wiphy *wiphy,
 	if (ret) {
 		ath6kl_err("failed to start scan: %d\n", ret);
 		vif->scan_req = NULL;
+		if (test_and_clear_bit(PASSIVE_SCANNING, &vif->flags))
+			ath6kl_wmi_scanparams_cmd(ar->wmi, vif->fw_vif_idx,
+						  0, 0, 0, 0, 0, 0, 3, 0, 0, 0);
 	}
 
 	kfree(channels);

@@ -64,6 +64,12 @@
 /* Channel dwell time in fg scan */
 #define ATH6KL_FG_SCAN_INTERVAL		50 /* in ms */
 
+/*
+ * Channel dwell time of passive scans, in ms: the firmware default of 50 ms
+ * misses half the beacons of a 102.4 ms interval.
+ */
+#define ATH6KL_PASSIVE_DWELL_TIME	110
+
 /* includes also the null byte */
 #define ATH6KL_FIRMWARE_MAGIC               "QCA-ATH6KL"
 
@@ -595,6 +601,7 @@ enum ath6kl_vif_state {
 	NETDEV_MCAST_ALL_ON,
 	NETDEV_MCAST_ALL_OFF,
 	SCHED_SCANNING,
+	PASSIVE_SCANNING,
 };
 
 struct ath6kl_vif {
