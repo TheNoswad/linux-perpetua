@@ -142,6 +142,20 @@
 		regulator-always-on;
 	};
 
+	/* Enable line of the LP8557 backlight driver. */
+	backlight_en: regulator-backlight-en {
+		compatible = "regulator-fixed";
+		regulator-name = "backlight-en";
+
+		gpio = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		/* Left on by the bootloader with the splash screen. */
+		regulator-boot-on;
+
+		pinctrl-0 = <&backlight_en_pin>;
+		pinctrl-names = "default";
+	};
+
 	/* Power-down line of the AR6004 Wi-Fi chip on HSIC, high to run it. */
 	wlan_pwr: regulator-wlan {
 		compatible = "regulator-fixed";
@@ -218,7 +232,78 @@
 	};
 };
 
+&blsp2_i2c6 {
+	clock-frequency = <100000>;
+
+	status = "okay";
+
+	backlight: backlight@2c {
+		compatible = "ti,lp8557";
+		reg = <0x2c>;
+
+		enable-supply = <&backlight_en>;
+
+		/* Settings from Amazon's kernel. */
+		dev-ctrl = /bits/ 8 <0x41>;
+		init-brt = /bits/ 8 <0x65>;
+
+		rom-11h {
+			rom-addr = /bits/ 8 <0x11>;
+			rom-val = /bits/ 8 <0x05>;
+		};
+
+		rom-14h {
+			rom-addr = /bits/ 8 <0x14>;
+			rom-val = /bits/ 8 <0xff>;
+		};
+	};
+};
+
 &blsp1_uart2 {
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdd-supply = <&pm8941_l22>;
+	vdda-supply = <&pm8941_l2>;
+	vddio-supply = <&pm8941_l12>;
+
+	status = "okay";
+
+	panel@0 {
+		compatible = "amazon,thor-panel";
+		reg = <0>;
+
+		enable-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&pm8941_l22>;
+		vddio-supply = <&pm8941_l12>;
+
+		backlight = <&backlight>;
+
+		pinctrl-0 = <&panel_en_pin>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	/* The bootloader programs lane swap 3012. */
+	data-lanes = <1 2 3 0>;
+};
+
+&mdss_dsi0_phy {
+	vddio-supply = <&pm8941_l12>;
+
 	status = "okay";
 };
 
@@ -479,6 +564,13 @@
 		};
 	};
 
+	backlight_en_pin: backlight-en-state {
+		pins = "gpio57";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	hall_sensor_pin: hall-sensor-state {
 		pins = "gpio34";
 		function = "gpio";
@@ -512,6 +604,13 @@
 			drive-strength = <12>;
 			bias-disable;
 		};
+	};
+
+	panel_en_pin: panel-en-state {
+		pins = "gpio58";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	touch_pins: touch-state {
