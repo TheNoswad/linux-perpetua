@@ -17,6 +17,16 @@ config DRM_PANEL_ABT_Y030XX067A
 	  Y030XX067A 320x480 3.0" panel as found in the YLM RG-280M, RG-300
 	  and RG-99 handheld gaming consoles.
 
+config DRM_PANEL_AMAZON_THOR
+	tristate "Amazon Kindle Fire HDX 7 (2013) panel"
+	depends on GPIOLIB && OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for the 1200x1920 video
+	  mode DSI panel of the Amazon Kindle Fire HDX 7 (2013), an LCD
+	  behind a Novatek timing controller.
+
 config DRM_PANEL_ANBERNIC_TD4310
 	tristate "Anbernic TD4310 LCD panel"
 	depends on GPIOLIB && OF
