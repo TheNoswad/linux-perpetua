@@ -38,6 +38,7 @@ properties:
       - ti,bq27541
       - ti,bq27542
       - ti,bq27546
+      - ti,bq27741
       - ti,bq27742
       - ti,bq27545
       - ti,bq27411
@@ -88,6 +89,7 @@ allOf:
               - ti,bq27541
               - ti,bq27542
               - ti,bq27546
+              - ti,bq27741
               - ti,bq27742
               - ti,bq27545
               - ti,bq27411
