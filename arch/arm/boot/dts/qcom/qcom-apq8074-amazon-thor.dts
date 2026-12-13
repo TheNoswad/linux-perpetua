@@ -141,6 +141,26 @@
 
 		regulator-always-on;
 	};
+
+	/* Power-down line of the AR6004 Wi-Fi chip on HSIC, high to run it. */
+	wlan_pwr: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-pwr";
+
+		gpio = <&pm8941_gpios 33 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		/*
+		 * The bootloader leaves the chip running; it connects on HSIC
+		 * only after a real power cycle, and its ROM needs time
+		 * before the link starts.
+		 */
+		off-on-delay-us = <1000000>;
+		startup-delay-us = <300000>;
+		vin-supply = <&pm8941_l19>;
+
+		pinctrl-0 = <&wlan_pwr_pin>;
+		pinctrl-names = "default";
+	};
 };
 
 &blsp1_i2c2 {
@@ -209,6 +229,16 @@
 
 		bias-pull-up;
 		power-source = <PM8941_GPIO_S3>;
+	};
+
+	wlan_pwr_pin: wlan-pwr-state {
+		pins = "gpio33";
+		function = "normal";
+
+		output-low;
+		bias-disable;
+		power-source = <PM8941_GPIO_S3>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
 	};
 };
 
@@ -313,6 +343,10 @@
 		pm8941_l10: l10 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+			/* I/O rail of the Wi-Fi and Bluetooth chip */
+			regulator-always-on;
+			regulator-allow-set-load;
+			regulator-system-load = <30000>;
 		};
 
 		pm8941_l11: l11 {
@@ -359,8 +393,14 @@
 		};
 
 		pm8941_l19: l19 {
-			regulator-min-microvolt = <3000000>;
+			/*
+			 * Supply of the Wi-Fi chip. In low-power mode it cannot
+			 * carry the radio once the firmware starts.
+			 */
+			regulator-min-microvolt = <3300000>;
 			regulator-max-microvolt = <3300000>;
+			regulator-allow-set-load;
+			regulator-system-load = <720000>;
 		};
 
 		pm8941_l20: l20 {
@@ -446,6 +486,34 @@
 		bias-pull-up;
 	};
 
+	hsic_init: hsic-init-state {
+		pads-pins {
+			pins = "hsic_strobe", "hsic_data";
+			function = "gpio";
+		};
+
+		strobe-data-pins {
+			pins = "gpio144", "gpio145";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	hsic_default: hsic-default-state {
+		pads-pins {
+			pins = "hsic_strobe", "hsic_data";
+			function = "hsic_ctl";
+		};
+
+		strobe-data-pins {
+			pins = "gpio144", "gpio145";
+			function = "hsic";
+			drive-strength = <12>;
+			bias-disable;
+		};
+	};
+
 	touch_pins: touch-state {
 		int-pins {
 			pins = "gpio61";
@@ -475,6 +543,20 @@
 	hnp-disable;
 	srp-disable;
 	adp-disable;
+};
+
+&usb_hsic {
+	vbus-supply = <&wlan_pwr>;
+
+	status = "okay";
+};
+
+&usb_hsic_phy {
+	pinctrl-0 = <&hsic_init>;
+	pinctrl-1 = <&hsic_default>;
+	pinctrl-names = "init", "default";
+
+	status = "okay";
 };
 
 &usb_hs1_phy {
