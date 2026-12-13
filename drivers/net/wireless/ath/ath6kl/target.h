@@ -303,6 +303,9 @@ struct host_interest {
 
 #define HI_OPTION_MAC_ADDR_METHOD_SHIFT	3
 
+/* hi_option_flag2: take the MAC address from the board data, not OTP */
+#define HI_OPTION_DISABLE_MAC_OTP	0x40
+
 #define HI_OPTION_FW_MODE_IBSS    0x0
 #define HI_OPTION_FW_MODE_BSS_STA 0x1
 #define HI_OPTION_FW_MODE_AP      0x2

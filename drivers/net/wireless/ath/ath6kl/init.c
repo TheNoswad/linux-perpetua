@@ -22,6 +22,8 @@
 #include <linux/errno.h>
 #include <linux/export.h>
 #include <linux/of.h>
+#include <linux/etherdevice.h>
+#include <linux/unaligned.h>
 #include <linux/mmc/sdio_func.h>
 #include <linux/vmalloc.h>
 
@@ -1197,6 +1199,58 @@ out:
 	return 0;
 }
 
+/*
+ * Board data starts with a 16-bit checksum at byte 4, which makes its 16-bit
+ * words XOR to 0xffff, and the MAC address at byte 8.
+ */
+#define ATH6KL_BOARD_CSUM_OFFSET	4
+#define ATH6KL_BOARD_MAC_OFFSET		8
+
+/*
+ * Put the MAC address of softmac.bin, if the firmware directory has one, in
+ * the board data, and have the firmware take it from there rather than from
+ * OTP, as the vendor driver does: devices whose chip has no address of its
+ * own keep theirs elsewhere.
+ */
+static int ath6kl_board_set_mac(struct ath6kl *ar)
+{
+	const struct firmware *fw;
+	char filename[100];
+	u16 sum = 0;
+	u32 param;
+	size_t i;
+	int ret;
+
+	if (ar->fw_board_len < ATH6KL_BOARD_MAC_OFFSET + ETH_ALEN)
+		return 0;
+
+	snprintf(filename, sizeof(filename), "%s/softmac.bin", ar->hw.fw.dir);
+	if (firmware_request_nowarn(&fw, filename, ar->dev))
+		return 0;
+
+	if (fw->size != ETH_ALEN || !is_valid_ether_addr(fw->data)) {
+		ath6kl_warn("%s holds no MAC address, ignoring it\n", filename);
+		ret = 0;
+		goto out;
+	}
+
+	memcpy(ar->fw_board + ATH6KL_BOARD_MAC_OFFSET, fw->data, ETH_ALEN);
+	put_unaligned_le16(0, ar->fw_board + ATH6KL_BOARD_CSUM_OFFSET);
+	for (i = 0; i + 1 < ar->fw_board_len; i += 2)
+		sum ^= get_unaligned_le16(ar->fw_board + i);
+	put_unaligned_le16(~sum, ar->fw_board + ATH6KL_BOARD_CSUM_OFFSET);
+
+	ret = ath6kl_bmi_read_hi32(ar, hi_option_flag2, &param);
+	if (ret)
+		goto out;
+
+	ret = ath6kl_bmi_write_hi32(ar, hi_option_flag2,
+				    param | HI_OPTION_DISABLE_MAC_OTP);
+out:
+	release_firmware(fw);
+	return ret;
+}
+
 static int ath6kl_upload_board_file(struct ath6kl *ar)
 {
 	u32 board_address, board_ext_address, param;
@@ -1277,6 +1331,12 @@ static int ath6kl_upload_board_file(struct ath6kl *ar)
 	if (ar->fw_board_len < board_data_size) {
 		ath6kl_err("Too small board file: %zu\n", ar->fw_board_len);
 		ret = -EINVAL;
+		return ret;
+	}
+
+	ret = ath6kl_board_set_mac(ar);
+	if (ret) {
+		ath6kl_err("Failed to set the board MAC address: %d\n", ret);
 		return ret;
 	}
 
