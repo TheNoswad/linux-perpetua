@@ -59,6 +59,7 @@ static void msm_gem_close_worker(struct work_struct *work)
 {
 	struct msm_context *ctx = container_of(work, struct msm_context, gem_close_work);
 	struct msm_gem_handle *entry;
+	struct msm_drm_private *priv = NULL;
 
 	for (;;) {
 		struct drm_gem_object *obj;
@@ -74,9 +75,14 @@ static void msm_gem_close_worker(struct work_struct *work)
 		entry = list_first_entry(&ctx->gem_close_list,
 					 struct msm_gem_handle, close_node);
 		obj = entry->obj;
+		priv = obj->dev->dev_private;
 
 		/* Reopening a handle cancels its pending mapping teardown. */
 		if (entry->handles || !ctx->vm || msm_context_is_vmbind(ctx))
+			goto finish;
+
+		/* A global VM's VMAs are torn down by the @vma_ref drop. */
+		if (priv->gpu && ctx->vm == priv->gpu->vm)
 			goto finish;
 
 		ret = msm_gem_lock_vm_and_obj(&exec, obj, ctx->vm);
@@ -195,7 +201,7 @@ unlock:
 }
 
 /*
- * Get/put for kms->vm VMA
+ * Get/put for VMAs in VMs shared between contexts: kms->vm, gpu->vm
  */
 
 void msm_gem_vma_get(struct drm_gem_object *obj)
@@ -209,6 +215,16 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
 
 	if (atomic_dec_return(&to_msm_bo(obj)->vma_ref))
 		return;
+
+	if (priv->gpu && priv->gpu->vm_shared) {
+		struct drm_exec exec;
+
+		dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
+				      MAX_SCHEDULE_TIMEOUT);
+		msm_gem_lock_vm_and_obj(&exec, obj, priv->gpu->vm);
+		put_iova_spaces(obj, priv->gpu->vm, true, "vma_put");
+		drm_exec_fini(&exec);     /* drop locks */
+	}
 
 	if (!priv->kms)
 		return;
