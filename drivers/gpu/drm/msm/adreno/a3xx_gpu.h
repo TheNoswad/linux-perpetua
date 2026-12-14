@@ -20,6 +20,9 @@ struct a3xx_gpu {
 
 	/* if OCMEM is used for GMEM: */
 	struct adreno_ocmem ocmem;
+
+	/* the GPU was just reset, its ringbuffer will never drain: */
+	bool recovering;
 };
 #define to_a3xx_gpu(x) container_of(x, struct a3xx_gpu, base)
 

@@ -361,6 +361,7 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 
 static void a3xx_recover(struct msm_gpu *gpu)
 {
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
 	int i;
 
 	adreno_dump_info(gpu);
@@ -377,7 +378,10 @@ static void a3xx_recover(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
 	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
+
+	a3xx_gpu->recovering = true;
 	adreno_recover(gpu);
+	a3xx_gpu->recovering = false;
 }
 
 static void a3xx_destroy(struct msm_gpu *gpu)
@@ -522,9 +526,10 @@ static int a3xx_vbif_halt(struct msm_gpu *gpu)
 
 static int a3xx_pm_suspend(struct msm_gpu *gpu)
 {
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
 	int ret;
 
-	if (!a3xx_idle(gpu))
+	if (!a3xx_gpu->recovering && !a3xx_idle(gpu))
 		return -EBUSY;
 
 	ret = a3xx_vbif_halt(gpu);
