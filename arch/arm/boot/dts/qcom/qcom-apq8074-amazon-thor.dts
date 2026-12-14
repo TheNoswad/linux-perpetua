@@ -35,10 +35,8 @@
 		/*
 		 * The bootloader replaces /chosen/bootargs with the boot image
 		 * command line; devices/boot/qcom-lk-appended writes this there.
-		 * Not every clock and power domain the bootloader leaves on has
-		 * a consumer described yet, so they stay on.
 		 */
-		bootargs = "console=tty0 clk_ignore_unused pd_ignore_unused";
+		bootargs = "console=tty0";
 	};
 
 	reserved-memory {
