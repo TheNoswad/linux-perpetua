@@ -2166,7 +2166,7 @@ static struct clk_branch mmss_s0_axi_clk = {
 			},
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
-			.flags = CLK_IGNORE_UNUSED,
+			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
 		},
 	},
 };
@@ -2754,6 +2754,7 @@ static int mmcc_msm8974_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
 	const struct qcom_cc_desc *desc;
+	int ret;
 
 	desc = of_device_get_match_data(&pdev->dev);
 	if (!desc)
@@ -2770,7 +2771,19 @@ static int mmcc_msm8974_probe(struct platform_device *pdev)
 		msm8226_clock_override();
 	}
 
-	return qcom_cc_really_probe(&pdev->dev, desc, regmap);
+	ret = qcom_cc_really_probe(&pdev->dev, desc, regmap);
+	if (ret)
+		return ret;
+
+	/*
+	 * The MMSS NoC votes its bandwidth through mmss_s0_axi_clk. Nothing
+	 * here scales VDD_CX with this clock, so keep it within the nominal
+	 * corner: 400 MHz and up need the high corner.
+	 */
+	if (desc == &mmcc_msm8974_desc)
+		clk_hw_set_rate_range(&mmss_axi_clk_src.clkr.hw, 0, 291750000);
+
+	return 0;
 }
 
 static struct platform_driver mmcc_msm8974_driver = {
