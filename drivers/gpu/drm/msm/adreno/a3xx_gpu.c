@@ -539,6 +539,15 @@ static int a3xx_pm_suspend(struct msm_gpu *gpu)
 	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
 	int ret;
 
+	/*
+	 * If nothing was submitted since the last resume the GPU was never
+	 * initialised: the CP is not running and the ring pointers are stale,
+	 * so a3xx_idle() would spin for a second and fail.  There is nothing
+	 * to drain, power it down directly.
+	 */
+	if (gpu->needs_hw_init)
+		return msm_gpu_pm_suspend(gpu);
+
 	if (!a3xx_gpu->recovering && !a3xx_idle(gpu))
 		return -EBUSY;
 
