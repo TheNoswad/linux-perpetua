@@ -29,53 +29,16 @@
 	aliases {
 		mmc0 = &sdhc_1;
 		serial0 = &blsp1_uart2;
-		display0 = &framebuffer0;
 	};
 
 	chosen {
-		#address-cells = <1>;
-		#size-cells = <1>;
-		ranges;
-
 		/*
 		 * The bootloader replaces /chosen/bootargs with the boot image
 		 * command line; devices/boot/qcom-lk-appended writes this there.
-		 * The splash framebuffer's clocks and power domain are not
-		 * described, so they must stay on.
+		 * Not every clock and power domain the bootloader leaves on has
+		 * a consumer described yet, so they stay on.
 		 */
 		bootargs = "console=tty0 clk_ignore_unused pd_ignore_unused";
-		stdout-path = "display0";
-
-		/* Left running by the bootloader (continuous splash). */
-		framebuffer0: framebuffer@7f000000 {
-			compatible = "simple-framebuffer";
-			reg = <0x7f000000 0xfa0000>;
-			width = <1200>;
-			height = <1920>;
-			stride = <(1200 * 3)>;
-			format = "r8g8b8";
-
-			/* Panel and backlight rails, kept on while it is in use. */
-			vdd-supply = <&pm8941_l22>;
-			vddio-supply = <&pm8941_l12>;
-			vdda-supply = <&pm8941_l2>;
-			vcc-supply = <&pm8941_lvs1>;
-
-			/*
-			 * The display clocks, on GPLL0 as the bootloader left
-			 * them; mmcc parks an unclaimed MDP clock on XO and the
-			 * panel shows the underflow colour.
-			 */
-			clocks = <&mmcc MDSS_AHB_CLK>,
-				 <&mmcc MDSS_AXI_CLK>,
-				 <&mmcc MDSS_BYTE0_CLK>,
-				 <&mmcc MDSS_ESC0_CLK>,
-				 <&mmcc MDSS_MDP_CLK>,
-				 <&mmcc MMSS_MISC_AHB_CLK>,
-				 <&mmcc MDSS_PCLK0_CLK>,
-				 <&mmcc MDSS_VSYNC_CLK>;
-			power-domains = <&mmcc MDSS_GDSC>;
-		};
 	};
 
 	reserved-memory {
@@ -85,11 +48,6 @@
 		 */
 		fw_hole: memory@7b00000 {
 			reg = <0x07b00000 0x500000>;
-			no-map;
-		};
-
-		framebuffer@7f000000 {
-			reg = <0x7f000000 0xfa0000>;
 			no-map;
 		};
 	};
