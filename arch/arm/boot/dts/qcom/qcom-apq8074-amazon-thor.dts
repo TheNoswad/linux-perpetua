@@ -219,6 +219,26 @@
 	status = "okay";
 };
 
+&cpu0 {
+	cpu-supply = <&pm8841_s5>;
+	operating-points-v2 = <&cpu_opp_table>;
+};
+
+&cpu1 {
+	cpu-supply = <&pm8841_s5>;
+	operating-points-v2 = <&cpu_opp_table>;
+};
+
+&cpu2 {
+	cpu-supply = <&pm8841_s5>;
+	operating-points-v2 = <&cpu_opp_table>;
+};
+
+&cpu3 {
+	cpu-supply = <&pm8841_s5>;
+	operating-points-v2 = <&cpu_opp_table>;
+};
+
 &gpu {
 	status = "okay";
 };
@@ -272,6 +292,22 @@
 	vddio-supply = <&pm8941_l12>;
 
 	status = "okay";
+};
+
+&pm8841_1 {
+	regulators {
+		compatible = "qcom,pm8841-regulators";
+
+		/*
+		 * The Krait cores' supply, with S6 to S8 ganged to it; the limits
+		 * of Amazon's Krait regulators.
+		 */
+		pm8841_s5: s5 {
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1100000>;
+			regulator-always-on;
+		};
+	};
 };
 
 &pm8941_gpios {
