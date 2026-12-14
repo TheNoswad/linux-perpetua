@@ -223,6 +223,13 @@
 	status = "okay";
 };
 
+&gpu_opp_table {
+	/* The fastest power level of Amazon's kernel for this part. */
+	opp-450000000 {
+		opp-hz = /bits/ 64 <450000000>;
+	};
+};
+
 &mdss {
 	status = "okay";
 };
