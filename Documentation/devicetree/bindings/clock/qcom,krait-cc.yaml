@@ -19,25 +19,66 @@ properties:
     const: 1
 
   clocks:
-    items:
-      - description: Parent clock phandle for hfpll0
-      - description: Parent clock phandle for hfpll1
-      - description: Parent clock phandle for acpu0_aux
-      - description: Parent clock phandle for acpu1_aux
-      - description: Parent clock phandle for qsb
+    minItems: 5
+    maxItems: 5
 
   clock-names:
-    items:
-      - const: hfpll0
-      - const: hfpll1
-      - const: acpu0_aux
-      - const: acpu1_aux
-      - const: qsb
+    minItems: 5
+    maxItems: 5
+
+  power-domains:
+    maxItems: 1
+    description:
+      Power domain of the HFPLLs' digital logic, held at the level the
+      fastest CPU rate needs.
+
+  required-opps:
+    maxItems: 1
 
 required:
   - compatible
   - '#clock-cells'
   - clocks
   - clock-names
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,krait-cc-v1
+    then:
+      properties:
+        clocks:
+          items:
+            - description: Parent clock phandle for hfpll0
+            - description: Parent clock phandle for hfpll1
+            - description: Parent clock phandle for acpu0_aux
+            - description: Parent clock phandle for acpu1_aux
+            - description: Parent clock phandle for qsb
+        clock-names:
+          items:
+            - const: hfpll0
+            - const: hfpll1
+            - const: acpu0_aux
+            - const: acpu1_aux
+            - const: qsb
+        power-domains: false
+        required-opps: false
+    else:
+      properties:
+        clocks:
+          items:
+            - description: HFPLL of CPU0
+            - description: HFPLL of CPU1
+            - description: HFPLL of CPU2
+            - description: HFPLL of CPU3
+            - description: HFPLL of the L2 cache
+        clock-names:
+          items:
+            - const: hfpll0
+            - const: hfpll1
+            - const: hfpll2
+            - const: hfpll3
+            - const: hfpll_l2
 
 additionalProperties: false
